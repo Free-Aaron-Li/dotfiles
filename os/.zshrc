@@ -463,3 +463,16 @@ function dp-token() {
     open "$url"
     echo "✅ 已用 token 打开（种 30 天 cookie）: ${url:0:50}..."
 }
+
+# ===== memsearch CLI 升级（用户 2026-09-18 指令：一律带 [onnx]）=====
+# 背景：裸 uv tool upgrade memsearch 会静默丢掉 extras → 嵌入器不可用、索引全停（曾停 13 天）
+ms-upgrade() {
+    uv tool install -U "memsearch[onnx]" || { echo "❌ 升级命令失败"; return 1; }
+    local py="$HOME/.local/share/uv/tools/memsearch/bin/python"
+    "$py" -c "import onnxruntime as o; print(\"✅ onnxruntime\", o.__version__)" 2>/dev/null || {
+        echo "❌ onnxruntime 缺失 —— extras 又丢了，升级视为失败"; return 1; }
+    grep -n requirements "$HOME/.local/share/uv/tools/memsearch/uv-receipt.toml"
+    echo "ℹ️ 若升级前索引被中断，补跑：memsearch index <项目>/.memsearch/memory --default-collection <集合>"
+}
+# 快速升级（不校验），仅在明确知道后果时用
+alias ms-up='uv tool install -U "memsearch[onnx]"'
