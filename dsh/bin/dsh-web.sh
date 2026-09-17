@@ -6,7 +6,9 @@
 #   有新版则 npm install -g 升级（保持 npm 单实例，不引入 npx 多实例坑），再启动 web。
 # 注意：升级会还原 dsh-client-connection 补丁（createApiClient?.()），需重打。
 
-export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH="/Users/lijc/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# 2026-09-18 修复：必须含 ~/.local/bin —— 否则 launchd 拉起的 dsh web 进程内找不到 memsearch/uvx 等用户级工具，
+# memsearch-dsh 插件会误报 "Installed memsearch CLI is incompatible with this plugin; --default-collection support is required"。
 export HOME="/Users/lijc"
 LOG="/tmp/dsh-web.log"
 
