@@ -1,15 +1,43 @@
 #!/bin/bash
-# 日夜路由切换（2026-09-18 用户决策：白天游戏本全功率 / 夜间 00:00-07:00 降温）
-#   day   = 主 LLM 游戏本 8b（全功率）
-#   night = 主 LLM 本机 qwen3-4b-16k（游戏本夜间不被优先调用；其 ollama 由本机侧计划任务停掉）
-# 只做本机操作（换 env + 重启守护）；游戏本侧停/启由游戏本自己的计划任务负责，避免跨机依赖。
+# hindsight 日夜路由（用户 2026-09-18 决策 v2）
+#   白天：主 = 游戏本 qwen3:8b（全功率）
+#   夜间：00:00–08:00 窗口内，且「最近 30 分钟无会话活动」才降温
+#         （降温 = 主切本机 qwen3-4b-16k + 停游戏本 ollama；有活跃会话则保持全功率，稍后重试）
+#   08:00：无论是否有会话，恢复白天全功率
+# 用法: hindsight-route.sh day | night | night-force | status
 set -u
-MODE="${1:-}"
-PROF="$HOME/.hindsight/profiles"; SRC="$PROF/routes/coding-agent.env.$MODE"; LOG="$HOME/.dsh/hindsight-route.log"
+MODE="${1:-status}"
+PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
+LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.25"
+IDLE_LIMIT=1800; WIN_START=0; WIN_END=8
 log(){ echo "[$(date '+%F %T')] [$MODE] $*" >> "$LOG"; }
-case "$MODE" in day|night) ;; *) echo "用法: $0 day|night" >&2; exit 2;; esac
-[ -f "$SRC" ] || { log "❌ 缺少路由文件 $SRC"; exit 1; }
-cp -p "$SRC" "$PROF/coding-agent.env" && chmod 600 "$PROF/coding-agent.env" || { log "❌ 写入 env 失败"; exit 1; }
-log "已切换为 $MODE 路由：$(grep -E '^HINDSIGHT_API_LLM_(MODEL|BASE_URL)=' "$PROF/coding-agent.env" | tr '\n' ' ')"
-launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 && log "已重启 com.user.hindsight.daemon"
+ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
+in_window(){ local h; h=$((10#$(date +%H))); [ "$h" -ge "$WIN_START" ] && [ "$h" -lt "$WIN_END" ]; }
+session_idle_secs(){
+  local n; n=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-2 hours' -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1)
+  [ -z "$n" ] && { echo 99999; return; }; echo $(( $(date +%s) - n ))
+}
+is_night_route(){ grep -q '^HINDSIGHT_API_LLM_MODEL=qwen3-4b-16k' "$ENV"; }
+apply_route(){
+  local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
+  cp -p "$src" "$ENV" && chmod 600 "$ENV" || { log "❌ 写 env 失败"; return 1; }
+  launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+  log "已切 $1 路由：$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
+}
+cool_down(){ apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
+wake_up(){ apply_route day && { ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null && log "已触发游戏本启动任务" || log "⚠️ 游戏本启动任务触发失败"; }; }
+case "$MODE" in
+  day)       wake_up ;;
+  night-force) cool_down ;;
+  night)
+     in_window || { log "不在窗口（${WIN_START}-${WIN_END} 点），跳过"; exit 0; }
+     is_night_route && { log "已是夜间路由，跳过"; exit 0; }
+     idle=$(session_idle_secs)
+     if [ "$idle" -ge "$IDLE_LIMIT" ]; then log "空闲 ${idle}s ≥ ${IDLE_LIMIT}s → 降温"; cool_down
+     else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
+  status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
+             echo "会话空闲: $(session_idle_secs)s（阈值 ${IDLE_LIMIT}s）"
+             in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
+  *) echo "用法: $0 day|night|night-force|status" >&2; exit 2 ;;
+esac
 exit 0
