@@ -42,13 +42,21 @@ detect() {
     log "🔍 检测插件新版本..."
     > /tmp/dsh-pending.txt
     python3 - "$PROFILE/package.json" <<'PY' >> /tmp/dsh-pending.txt
-import json, re, sys, time, urllib.request
+import json, re, sys, time, pathlib, urllib.request
 d = json.load(open(sys.argv[1]))['dependencies']
-fails = []
+_lock = pathlib.Path(sys.argv[1]).parent / 'pnpm-lock.yaml'
+locktext = _lock.read_text(errors='ignore') if _lock.exists() else ''
+fails, gits = [], []
+def gh(u):
+    m = re.search(r'(?:github\.com[:/]|^github:)([^/]+)/([^/#]+)', str(u).replace('git+', ''))
+    return f"{m.group(1)}/{m.group(2).replace('.git','')}" if m else None
 for k, v in sorted(d.items()):
-    if not re.match(r'^(@[^/]+/)?(dsh|@deepseek-ai/dsh|dshmarket|dsh-)', k): continue
-    ver = v.lstrip('^~>=<v')
-    if ver.startswith(('git', 'http')): continue
+    spec = str(v)
+    if spec.startswith(('git', 'http', 'file:', 'link:')):
+        pinned = re.search(r'#([0-9a-fA-F]{7,40})', spec)
+        gits.append((k, gh(spec), (pinned.group(1)[:12] if pinned else '')))
+        continue
+    ver = spec.lstrip('^~>=<v')
     latest, err = None, None
     for attempt in range(3):          # 注册表查询重试（8s / 16s / 24s + 退避）
         try:
@@ -67,10 +75,47 @@ for k, v in sorted(d.items()):
 with open('/tmp/dsh-detect-fails.txt', 'w') as fh:
     for k, e in fails:
         fh.write(f"{k}\t{e}\n")
+with open('/tmp/dsh-detect-git.txt', 'w') as fh:      # git/本地源：不自动更新，仅标注上游 HEAD 供参考
+    for k, repo, pinned in gits:
+        inst = ''
+        if repo:
+            m = re.search(r'codeload\.github\.com/' + re.escape(repo) + r'/tar\.gz/([0-9a-fA-F]{7,40})', locktext)
+            if m: inst = m.group(1)[:12]
+        head, date = '', ''
+        if repo:
+            try:
+                req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits?per_page=1",
+                                             headers={'User-Agent':'dsh-updater','Accept':'application/vnd.github+json'})
+                c = json.loads(urllib.request.urlopen(req, timeout=12).read().decode())
+                head = c[0]['sha'][:12]; date = c[0]['commit']['committer']['date'][:10]
+            except Exception:
+                pass
+        cur = pinned or inst
+        behind = '?'
+        if head and cur: behind = '否' if head.startswith(cur) else '是'
+        fh.write(f"{k}\t{repo or '-'}\t{pinned or inst or '未钉 ref'}\t{head or '-'}\t{date or '-'}\t{behind}\n")
 PY
     n=$(grep -vc '^#' /tmp/dsh-pending.txt 2>/dev/null || true)
     n=$(echo "$n" | tr -dc '0-9')
     fails=$(wc -l < /tmp/dsh-detect-fails.txt 2>/dev/null | tr -dc '0-9'); fails=${fails:-0}
+    gits=$(wc -l < /tmp/dsh-detect-git.txt 2>/dev/null | tr -dc '0-9'); gits=${gits:-0}
+    report_git() {
+        [[ "${gits:-0}" -eq 0 ]] && return 0
+        log "   📌 另有 $gits 个 git/本地源插件（不自动更新，见报告参考段）"
+        : > /tmp/dsh-git-section.md
+        { echo ""; echo "## 📌 参考：git/本地源插件（不自动更新）"; } >> /tmp/dsh-git-section.md
+        while IFS=$'\t' read -r pkg repo pinned head date behind; do
+            [[ -z "$pkg" ]] && continue
+            local note=""
+            case "$behind" in 是) note=" ⬆ 上游有更新";; 否) note=" 已最新";; esac
+            echo "- $pkg → $repo ｜ 钉住 ${pinned} ｜ 上游 HEAD ${head} (${date})${note}" >> /tmp/dsh-git-section.md
+        done < /tmp/dsh-detect-git.txt
+    }
+    report_git_flush() {   # 统一追加到报告末尾（无论从哪个分支退出）
+        [[ -f /tmp/dsh-git-section.md && ! -f /tmp/dsh-git-flushed ]] || return 0
+        cat /tmp/dsh-git-section.md >> "$REPORT"
+        touch /tmp/dsh-git-flushed
+    }
     if [[ -z "$n" || "$n" -eq 0 ]]; then
         if [[ "$fails" -gt 0 ]]; then
             log "✅ 无待更新插件（⚠️ 但 $fails 个包注册表查询失败，未验证）"
@@ -78,13 +123,15 @@ PY
             report_append "## ⚠️ 未验证（查询失败 $fails 个，已重试 3 次）"
             while IFS=$'\t' read -r pkg _; do [[ -n "$pkg" ]] && report_append "- $pkg"; done < /tmp/dsh-detect-fails.txt
         else
-            log "✅ 全部插件已是最新"
+            log "✅ 全部 npm 插件已是最新"
         fi
+        report_git
         return 1
     fi
     log "发现 $n 个可更新："
     [[ "$fails" -gt 0 ]] && log "   ⚠️ 另有 $fails 个包查询失败（未验证，见 /tmp/dsh-detect-fails.txt）"
     awk -F'\t' '{printf "   %s: %s → %s\n", $1, $2, $3}' /tmp/dsh-pending.txt | tee -a "$LOG"
+    report_git
     return 0
 }
 
@@ -136,12 +183,14 @@ rollback() {
 }
 
 # --- 主流程 ---
+rm -f /tmp/dsh-git-section.md /tmp/dsh-git-flushed
+trap report_git_flush EXIT
 report_init
 detect
 DETECT_N=$?
 if [[ "$DETECT_N" -ne 0 ]]; then
     report_append "## 检查结果"
-    report_append "- ✅ 全部插件已是最新，无需更新"
+    report_append "- ✅ 全部 npm 插件已是最新，无需更新"
     report_append ""
     exit 0
 fi
