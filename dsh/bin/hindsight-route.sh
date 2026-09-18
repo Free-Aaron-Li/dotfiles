@@ -25,7 +25,15 @@ apply_route(){
   log "已切 $1 路由：$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
 }
 cool_down(){ apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
-wake_up(){ apply_route day && { ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null && log "已触发游戏本启动任务" || log "⚠️ 游戏本启动任务触发失败"; }; }
+wake_up(){
+  apply_route day || return 1
+  local i
+  for i in 1 2 3; do
+    if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then log "已触发游戏本启动任务（第 ${i} 次尝试）"; return 0; fi
+    log "⚠️ 游戏本启动触发失败（第 ${i}/3 次），15s 后重试"; sleep 15
+  done
+  log "⚠️ 游戏本启动触发连续 3 次失败（游戏本 08:00 自带兜底任务仍会拉起服务）"
+}
 case "$MODE" in
   day)       wake_up ;;
   night-force) cool_down ;;
