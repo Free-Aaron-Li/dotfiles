@@ -13,6 +13,36 @@ IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60   # 会话活跃判定�
 log(){ echo "[$(date '+%F %T')] [$MODE] $*" >> "$LOG"; }
 ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
 in_window(){ local h; h=$((10#$(date +%H))); [ "$h" -ge "$WIN_START" ] && [ "$h" -lt "$WIN_END" ]; }
+# 活跃判定（用户 2026-09-19 明确）：只看"先生的消息"（type=user/message），
+# 与 agent 的工具活动无关；从日志尾部倒着解 zstd 帧，通常 1-5 帧即可命中。
+user_idle_secs(){
+  local cands
+  cands=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-3 hours' -exec stat -f '%m %N' {} + 2>/dev/null | sort -rn | head -3 | awk '{print $2}')
+  [ -z "$cands" ] && { echo 99999; return; }
+  node --input-type=module -e '
+    import {readFileSync} from "node:fs";
+    import {zstdDecompressSync} from "node:zlib";
+    const magic = Buffer.from([0x28,0xB5,0x2F,0xFD]);
+    let best = 0;
+    for (const f of process.argv.slice(1)) {
+      let buf; try { buf = readFileSync(f); } catch { continue; }
+      const offs = []; let i = 0;
+      while ((i = buf.indexOf(magic, i)) !== -1) { offs.push(i); i += 4; }
+      for (let k = offs.length - 1; k >= 0; k--) {
+        const end = (k + 1 < offs.length) ? offs[k + 1] : buf.length;
+        let txt; try { txt = zstdDecompressSync(buf.subarray(offs[k], end)).toString("utf8"); } catch { continue; }
+        if (!txt.includes("user/message")) continue;
+        for (const line of txt.split("\n")) {
+          if (!line.includes("user/message")) continue;
+          try { const e = JSON.parse(line); if (e.type === "user/message" && e.time > best) best = e.time; } catch {}
+        }
+        break;
+      }
+    }
+    console.log(best ? Math.round((Date.now() - best) / 1000) : 99999);
+  ' $cands
+}
+
 session_idle_secs(){
   local n; n=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-2 hours' -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1)
   [ -z "$n" ] && { echo 99999; return; }; echo $(( $(date +%s) - n ))
@@ -44,23 +74,14 @@ case "$MODE" in
      if [ "$idle" -ge "$IDLE_LIMIT" ]; then log "空闲 ${idle}s ≥ ${IDLE_LIMIT}s → 降温"; cool_down
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
-     idle=$(session_idle_secs)
-     if [ "$idle" -lt "$ACTIVE_LIMIT" ]; then
-        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（空闲 ${idle}s）→ 已请求游戏本启动"
-     fi
-     # 有在途调用时不切路由（避免打断正在跑的 retain）
-     DP=$(pgrep -f hindsight-api | head -1)
-     if [ -n "$DP" ] && lsof -nP -p "$DP" 2>/dev/null | grep -q "11434 (ESTABLISHED)"; then
-        log "检测到在途调用，本轮不切路由"
-        exit 0
-     fi
-     if curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null; then
-        is_night_route && { log "游戏本已可达 → 切回 day 路由"; apply_route day; }
+     uidle=$(user_idle_secs)
+     if [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
+        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "先生有消息（${uidle}s 前）→ 已请求游戏本启动"
      else
-        is_night_route || { log "游戏本不可达 → 切 night 路由（本机接住）"; apply_route night; }
+        ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "先生已 ${uidle}s 无消息 → 已请求游戏本停机"
      fi ;;
   status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
-             echo "会话空闲: $(session_idle_secs)s（阈值 ${IDLE_LIMIT}s）"
+             echo "先生消息空闲: $(user_idle_secs)s（阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
   *) echo "用法: $0 day|night|night-force|status" >&2; exit 2 ;;
 esac
