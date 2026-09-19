@@ -4,7 +4,7 @@
 #   夜间：00:00–08:00 窗口内，且「最近 30 分钟无会话活动」才降温
 #         （降温 = 主切本机 qwen3-4b-16k + 停游戏本 ollama；有活跃会话则保持全功率，稍后重试）
 #   08:00：无论是否有会话，恢复白天全功率
-# 用法: hindsight-route.sh day | night | night-force | status
+# 用法: hindsight-route.sh day | night | night-force | watch | status
 set -u
 MODE="${1:-status}"
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
@@ -43,6 +43,22 @@ case "$MODE" in
      idle=$(session_idle_secs)
      if [ "$idle" -ge "$IDLE_LIMIT" ]; then log "空闲 ${idle}s ≥ ${IDLE_LIMIT}s → 降温"; cool_down
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
+  watch)
+     idle=$(session_idle_secs)
+     if [ "$idle" -lt 120 ]; then
+        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（空闲 ${idle}s）→ 已请求游戏本启动"
+     fi
+     # 有在途调用时不切路由（避免打断正在跑的 retain）
+     DP=$(pgrep -f hindsight-api | head -1)
+     if [ -n "$DP" ] && lsof -nP -p "$DP" 2>/dev/null | grep -q "11434 (ESTABLISHED)"; then
+        log "检测到在途调用，本轮不切路由"
+        exit 0
+     fi
+     if curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null; then
+        is_night_route && { log "游戏本已可达 → 切回 day 路由"; apply_route day; }
+     else
+        is_night_route || { log "游戏本不可达 → 切 night 路由（本机接住）"; apply_route night; }
+     fi ;;
   status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
              echo "会话空闲: $(session_idle_secs)s（阈值 ${IDLE_LIMIT}s）"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
