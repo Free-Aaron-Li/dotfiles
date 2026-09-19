@@ -9,7 +9,7 @@ set -u
 MODE="${1:-status}"
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.25"
-IDLE_LIMIT=1800; WIN_START=0; WIN_END=8
+IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60   # 会话活跃判定：日志 mtime < 60s
 log(){ echo "[$(date '+%F %T')] [$MODE] $*" >> "$LOG"; }
 ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
 in_window(){ local h; h=$((10#$(date +%H))); [ "$h" -ge "$WIN_START" ] && [ "$h" -lt "$WIN_END" ]; }
@@ -45,7 +45,7 @@ case "$MODE" in
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
      idle=$(session_idle_secs)
-     if [ "$idle" -lt 120 ]; then
+     if [ "$idle" -lt "$ACTIVE_LIMIT" ]; then
         ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（空闲 ${idle}s）→ 已请求游戏本启动"
      fi
      # 有在途调用时不切路由（避免打断正在跑的 retain）
