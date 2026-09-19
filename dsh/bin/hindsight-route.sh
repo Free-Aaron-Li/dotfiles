@@ -75,9 +75,12 @@ case "$MODE" in
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
      uidle=$(user_idle_secs)
+     up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
      if [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
+        if [ "$up" = "1" ]; then log "先生有消息（${uidle}s 前），游戏本已在运行"; exit 0; fi
         ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "先生有消息（${uidle}s 前）→ 已请求游戏本启动"
      else
+        if [ "$up" = "0" ]; then log "先生已 ${uidle}s 无消息，游戏本已停机（跳过冗余请求）"; exit 0; fi
         ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "先生已 ${uidle}s 无消息 → 已请求游戏本停机"
      fi ;;
   status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
