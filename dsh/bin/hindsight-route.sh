@@ -81,8 +81,17 @@ case "$MODE" in
   watch)
      uidle=$(user_idle_secs); sidle=$(session_idle_secs)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
+     [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
      if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
         if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; exit 0; fi
+        # 游戏模式：先生双击桌面开关写了旗标（游戏本侧维护）→ 暂停期间绝不拉起
+        # ⚠️ Windows echo 输出是 CRLF，$() 只吃掉 \n 会剩 \r，必须用通配匹配而非等值比较
+        case "$(ssh_l 'if exist C:\Users\test_\ollama-pause.flag (echo PAUSED)')" in
+          *PAUSED*)
+             echo "paused (detected $(date '+%F %T'))" > "$HOME/.dsh/laptop-game-pause.flag"
+             log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；记忆处理走云端"
+             exit 0 ;;
+        esac
         ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本启动"
      elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ]; then
         if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
