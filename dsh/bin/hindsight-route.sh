@@ -9,12 +9,17 @@ set -u
 MODE="${1:-status}"
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.25"
-IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60   # 会话活跃判定：日志 mtime < 60s
+IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
+# watch 启停判据（2026-09-21 修正）：
+#   启动 = 会话活跃（会话日志 mtime < ACTIVE_LIMIT）**或** 先生有新消息
+#   停机 = 会话与先生**双双**空闲 ≥ STOP_AFTER 才停
+#   修正原因：原判据只看先生消息、60s 即停，长任务（agent 连续工具活动、先生无新消息）里
+#   必然误停游戏本，hindsight retain/reflect 只能落云端并计费。2026-09-19「只看先生的消息」
+#   保留为启动侧的兜底信号，但不再单独驱动停机。
 log(){ echo "[$(date '+%F %T')] [$MODE] $*" >> "$LOG"; }
 ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
 in_window(){ local h; h=$((10#$(date +%H))); [ "$h" -ge "$WIN_START" ] && [ "$h" -lt "$WIN_END" ]; }
-# 活跃判定（用户 2026-09-19 明确）：只看"先生的消息"（type=user/message），
-# 与 agent 的工具活动无关；从日志尾部倒着解 zstd 帧，通常 1-5 帧即可命中。
+# 先生消息空闲：从日志尾部倒着解 zstd 帧找 type=user/message，通常 1-5 帧即可命中。
 user_idle_secs(){
   local cands
   cands=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-3 hours' -exec stat -f '%m %N' {} + 2>/dev/null | sort -rn | head -3 | awk '{print $2}')
@@ -74,17 +79,19 @@ case "$MODE" in
      if [ "$idle" -ge "$IDLE_LIMIT" ]; then log "空闲 ${idle}s ≥ ${IDLE_LIMIT}s → 降温"; cool_down
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
-     uidle=$(user_idle_secs)
+     uidle=$(user_idle_secs); sidle=$(session_idle_secs)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
-     if [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
-        if [ "$up" = "1" ]; then log "先生有消息（${uidle}s 前），游戏本已在运行"; exit 0; fi
-        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "先生有消息（${uidle}s 前）→ 已请求游戏本启动"
+     if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
+        if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; exit 0; fi
+        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本启动"
+     elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ]; then
+        if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
+        ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
      else
-        if [ "$up" = "0" ]; then log "先生已 ${uidle}s 无消息，游戏本已停机（跳过冗余请求）"; exit 0; fi
-        ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "先生已 ${uidle}s 无消息 → 已请求游戏本停机"
+        log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;
   status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
-             echo "先生消息空闲: $(user_idle_secs)s（阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s"
+             echo "先生消息空闲: $(user_idle_secs)s（启动阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s（停机阈值 ${STOP_AFTER}s）"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
   *) echo "用法: $0 day|night|night-force|status" >&2; exit 2 ;;
 esac
