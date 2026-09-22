@@ -103,6 +103,14 @@ case "$MODE" in
            log "空闲 ≥${STOP_AFTER}s，但游戏本仍有模型驻留（记忆处理在跑）→ 暂不停机"
            exit 0
         fi
+        # 第二道：模型可能在两个子批之间被卸载，但守护进程 worker 仍占着槽位 = 任务仍在跑
+        #        （WORKER_STATS 每 ~30s 一行；slots=N/10，N>0 表示有任务在执行）
+        busy_slots=$(tail -c 4000 "$HOME/.hindsight/profiles/coding-agent.log" 2>/dev/null \
+                     | grep -a "WORKER_STATS" | tail -1 | grep -o "slots=[0-9]*/" | head -1 | cut -d= -f2 | tr -d '/')
+        if [ -n "$busy_slots" ] && [ "$busy_slots" -gt 0 ] 2>/dev/null; then
+           log "空闲 ≥${STOP_AFTER}s，但守护进程 worker 仍占用 ${busy_slots} 个槽位（任务在跑）→ 暂不停机"
+           exit 0
+        fi
         ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
