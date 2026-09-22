@@ -95,6 +95,14 @@ case "$MODE" in
         ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本启动"
      elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ]; then
         if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
+        # ⚠️ 不要掐断正在干活的本地算力（2026-09-22 事故）：判据只看"会话是否安静"，但 hindsight 的
+        #    retain 积压是后台工作，会话安静后仍在跑。此时停机会腰斩在途请求（Server disconnected）
+        #    → 失败转移到 deepseek 计费（实测一次停机造成 86 次转移 + retain 落云端）。
+        #    模型驻留 = 近 1 分钟内仍有调用（OLLAMA_KEEP_ALIVE=1m），视为"在干活"。
+        if curl -s -m 4 http://10.10.10.25:11434/api/ps 2>/dev/null | grep -q '"name"'; then
+           log "空闲 ≥${STOP_AFTER}s，但游戏本仍有模型驻留（记忆处理在跑）→ 暂不停机"
+           exit 0
+        fi
         ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
