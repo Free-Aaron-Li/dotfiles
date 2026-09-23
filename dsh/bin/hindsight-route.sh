@@ -52,6 +52,14 @@ session_idle_secs(){
   local n; n=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-2 hours' -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1)
   [ -z "$n" ] && { echo 99999; return; }; echo $(( $(date +%s) - n ))
 }
+# hindsight 后台是否有待办/在跑（retain/reflect 的活）
+# 2026-09-23 事故：夜间游戏本不可用期间 retain 掉云端计费 → 有活就必须把游戏本拉起来
+hindsight_busy(){
+  local pb
+  pb=$(tail -c 4000 "$HOME/.hindsight/profiles/coding-agent.log" 2>/dev/null | grep -a "PENDING_BREAKDOWN" | tail -1)
+  [ -z "$pb" ] && { echo 0; return; }
+  if printf '%s' "$pb" | grep -qE 'claimable=[1-9]|assigned=[1-9]'; then echo 1; else echo 0; fi
+}
 is_night_route(){ grep -q '^HINDSIGHT_API_LLM_MODEL=qwen3-4b-16k' "$ENV"; }
 apply_route(){
   local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
@@ -79,10 +87,11 @@ case "$MODE" in
      if [ "$idle" -ge "$IDLE_LIMIT" ]; then log "空闲 ${idle}s ≥ ${IDLE_LIMIT}s → 降温"; cool_down
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
-     uidle=$(user_idle_secs); sidle=$(session_idle_secs)
+     uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
-     if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ]; then
+     # ★ 会话安静 != 没活干：hindsight 后台有待办也必须拉起游戏本（2026-09-23 计费事故）
+     if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ] || [ "$hbusy" = "1" ]; then
         if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; exit 0; fi
         # 游戏模式：先生双击桌面开关写了旗标（游戏本侧维护）→ 暂停期间绝不拉起
         # ⚠️ Windows echo 输出是 CRLF，$() 只吃掉 \n 会剩 \r，必须用通配匹配而非等值比较
@@ -92,8 +101,8 @@ case "$MODE" in
              log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；记忆处理走云端"
              exit 0 ;;
         esac
-        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本启动"
-     elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ]; then
+        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}）→ 已请求游戏本启动"
+     elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ] && [ "$hbusy" = "0" ]; then
         if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
         # ⚠️ 不要掐断正在干活的本地算力（2026-09-22 事故）：判据只看"会话是否安静"，但 hindsight 的
         #    retain 积压是后台工作，会话安静后仍在跑。此时停机会腰斩在途请求（Server disconnected）
