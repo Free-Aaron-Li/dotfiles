@@ -179,7 +179,9 @@ staging_test() {  # $1 = pkg@newver
         sleep 3
         code=$(curl -s -m 3 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT" 2>/dev/null)
         lp=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
-        if [[ "$code" =~ ^(200|302|401)$ && -n "$lp" && "$lp" = "$spid" ]]; then ok=1; break; fi
+        # 端口已用 free_port 确认空闲，不再要求 PID 相等：staging 的 dsh 会派生 node 子进程持监听，
+        # PID 必然不等于 nohup 记录的父 PID（2026-09-23 实测假失败），致命标记判据才是关键。
+        if [[ "$code" =~ ^(200|302|401)$ ]]; then ok=1; break; fi
         kill -0 "$spid" 2>/dev/null || break
     done
     # 启动日志致命标记：HTTP 码可能假通过，日志不会（2026-09-23 事故真判据）
