@@ -1,44 +1,60 @@
 #!/bin/bash
-# 2026-09-21 用户要求：
-#   ① 出现云端（DeepSeek）用量 → 必须在当时会话中说明
-#   ② 游戏本算力不可用 → 也必须在当时会话中说明（因为链已改为 游戏本 → 云端，没有 Mac 层）
-# 机制：每 5 分钟检测，写 ~/.dsh/hindsight-cloud-notice.flag（会话读取）/ .log（留痕）；无提示则清空 flag。
+# 2026-09-21 用户要求：① 出现云端（DeepSeek）用量 → 必须在当时会话中说明
+#                     ② 游戏本算力不可用 → 也必须在当时会话中说明（链已是 游戏本 → 云端，无 Mac 层）
+# 2026-09-23 用户更正：**不要算钱**（balance 由 dsh-cost-meter 插件负责）；只需告诉「本地算力是否在运行」
+# 机制：每 5 分钟检测。
+#   ~/.dsh/hindsight-cloud-notice.flag —— **始终**写当前状态（会话每轮读取后如实报出）
+#   ~/.dsh/hindsight-cloud-notice.log  —— 仅「不可用」或「有云端调用」时留痕（避免每 5 分钟刷屏）
 set -u
 FLAG="$HOME/.dsh/hindsight-cloud-notice.flag"; LOG="$HOME/.dsh/hindsight-cloud-notice.log"
 DLOG="$HOME/.hindsight/profiles/coding-agent.log"
-EP="${LAPTOP_ENDPOINT:-http://10.10.10.25:11434/api/version}"   # 可用环境变量覆盖，便于自测
-TMP="$(mktemp)"
+EP="${LAPTOP_ENDPOINT:-http://10.10.10.25:11434/api/version}"     # 可环境变量覆盖，便于自测
+PS_EP="${EP%/api/version}/api/ps"
+TMP="$(mktemp)"; NOTE=0
 
-# ① 游戏本算力可用性
-if ! curl -s -m 4 -o /dev/null "$EP" 2>/dev/null; then
+# ① 本地算力（游戏本）状态：可达？有没有模型驻留（驻留 = 真的在算）？
+if curl -s -m 4 -o /dev/null "$EP" 2>/dev/null; then
+  PSOUT=$(curl -s -m 4 "$PS_EP" 2>/dev/null)
+  if printf '%s' "$PSOUT" | grep -q '"name"'; then
+    MODEL=$(printf '%s' "$PSOUT" | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4)
+    echo "本地算力：✅ 正在运行（游戏本可达；模型驻留 ${MODEL:-?}）" >> "$TMP"
+  else
+    echo "本地算力：🟡 服务在跑但空闲（游戏本可达；无模型驻留）" >> "$TMP"
+  fi
+else
   N=$(grep -a "LLM member 0 (ollama/qwen3:8b) failed" "$DLOG" 2>/dev/null | tail -80 | grep -ac "$(date -v-10M '+%Y-%m-%d %H:%M' | cut -c1-13)" || echo 0)
-  echo "⚠️ 游戏本算力不可用（$EP 无响应；近10分钟同类失败约 ${N} 次）→ 记忆处理只能走云端" >> "$TMP"
+  echo "本地算力：❌ 未运行（游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）→ 记忆处理只能走云端" >> "$TMP"
+  NOTE=1
 fi
 
-# ② 云端（DeepSeek）调用检测
-python3 - >> "$TMP" 2>/dev/null <<'PY'
+# ② 近 10 分钟走云端的调用：只报次数与 scope（不算钱 —— balance 归 dsh-cost-meter）
+CLOUD=$(python3 - <<'PY' 2>/dev/null
 import json,urllib.request,urllib.parse,datetime
 TZ=datetime.timezone(datetime.timedelta(hours=8)); now=datetime.datetime.now(TZ)
-rows=[]; cost=0.0
+rows=[]
 for b in ["coding-agent::harness","coding-agent::life","coding-agent::learning","coding-agent::web","coding-agent::ecas"]:
-    try: d=json.load(urllib.request.urlopen("http://127.0.0.1:9077/v1/default/banks/%s/llm-requests?limit=60"%urllib.parse.quote(b),timeout=15))
-    except Exception: continue
+    try:
+        d=json.load(urllib.request.urlopen("http://127.0.0.1:9077/v1/default/banks/%s/llm-requests?limit=60"%urllib.parse.quote(b),timeout=15))
+    except Exception:
+        continue
     for i in d.get("items",[]):
-        try: t=datetime.datetime.fromisoformat(i["started_at"].replace("Z","+00:00")).astimezone(TZ)
-        except Exception: continue
-        if (now-t).total_seconds()>600: continue
-        if (i.get("provider") or "")!="deepseek": continue
-        tin=i.get("input_tokens") or 0; tc=i.get("cached_tokens") or 0; tout=i.get("output_tokens") or 0
-        cost += max(tin-tc,0)/1e6*2 + tc/1e6*0.5 + tout/1e6*8
+        try:
+            t=datetime.datetime.fromisoformat(i["started_at"].replace("Z","+00:00")).astimezone(TZ)
+        except Exception:
+            continue
+        if (now-t).total_seconds()>600:
+            continue
+        if (i.get("provider") or "")!="deepseek":
+            continue
         rows.append((t.strftime("%H:%M"), (i.get("scope") or "")[:20]))
 if rows:
-    print("⚠️ hindsight 云端用量：最近10分钟 %d 次 ≈¥%.3f | 最近: %s" % (len(rows), cost, "; ".join("%s %s"%r for r in rows[:4])))
+    print("⚠️ 近10分钟 %d 次调用走了云端：%s" % (len(rows), "; ".join("%s %s"%r for r in rows[:4])))
 PY
+)
+if [ -n "$CLOUD" ]; then echo "$CLOUD" >> "$TMP"; NOTE=1; fi
 
-if [ -s "$TMP" ]; then
+cp "$TMP" "$FLAG"                      # 标志始终反映当前状态
+if [ "$NOTE" = "1" ]; then             # 仅异常/云端用量写日志
   { echo "[$(date '+%F %T')]"; cat "$TMP"; } | tr '\n' ' ' >> "$LOG"; echo >> "$LOG"
-  cp "$TMP" "$FLAG"
-else
-  : > "$FLAG"
 fi
 rm -f "$TMP"
