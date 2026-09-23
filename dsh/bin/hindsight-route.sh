@@ -10,6 +10,9 @@ MODE="${1:-status}"
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.25"
 IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
+# 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
+#   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
+QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
 # watch 启停判据（2026-09-21 修正）：
 #   启动 = 会话活跃（会话日志 mtime < ACTIVE_LIMIT）**或** 先生有新消息
 #   停机 = 会话与先生**双双**空闲 ≥ STOP_AFTER 才停
@@ -52,6 +55,16 @@ session_idle_secs(){
   local n; n=$(find "$HOME/.dsh/sessions" -maxdepth 3 -name 'session.v*.jsonl.zstd' -newermt '-2 hours' -exec stat -f '%m' {} + 2>/dev/null | sort -rn | head -1)
   [ -z "$n" ] && { echo 99999; return; }; echo $(( $(date +%s) - n ))
 }
+# 是否处于「安静时段」（先生休息）：窗口内不拉起游戏本、若在跑则停机
+in_quiet(){
+  [ -f "$QUIET_FILE" ] || return 1
+  local raw until
+  raw=$(head -1 "$QUIET_FILE" 2>/dev/null | tr -d '\r')
+  until=$(date -j -f "%Y-%m-%d %H:%M" "$raw" +%s 2>/dev/null)
+  [ -z "$until" ] && until=$(printf '%s' "$raw" | tr -dc '0-9')
+  [ -z "$until" ] && return 1
+  [ "$(date +%s)" -lt "$until" ]
+}
 # hindsight 后台是否有待办/在跑（retain/reflect 的活）
 # 2026-09-23 事故：夜间游戏本不可用期间 retain 掉云端计费 → 有活就必须把游戏本拉起来
 hindsight_busy(){
@@ -69,7 +82,8 @@ apply_route(){
 }
 cool_down(){ apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
 wake_up(){
-  apply_route day || return 1
+  apply_route day
+  if in_quiet; then log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 跳过游戏本启动（不打扰先生）"; return 0; fi
   local i
   for i in 1 2 3; do
     if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then log "已触发游戏本启动任务（第 ${i} 次尝试）"; return 0; fi
@@ -90,6 +104,17 @@ case "$MODE" in
      uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
+     # 安静时段：到点自动解除；窗口内一律不拉起，在跑则停机
+     if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; fi
+     if in_quiet; then
+        if [ "$up" = "1" ]; then
+           ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 \
+             && log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 已请求游戏本停机（先生休息）"
+        else
+           log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 保持停机"
+        fi
+        exit 0
+     fi
      # ★ 会话安静 != 没活干：hindsight 后台有待办也必须拉起游戏本（2026-09-23 计费事故）
      if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ] || [ "$hbusy" = "1" ]; then
         if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; exit 0; fi
