@@ -9,6 +9,11 @@
 # 报告:  每次运行写 ~/.dsh/plugin-update-report.md（当天首次会话由 agent 读取并汇报）
 # ============================================================
 set -uo pipefail
+# ⚠️ PATH 自愈（2026-09-23 修复）：pnpm 实际装在 ~/Library/pnpm/bin，而 launchd（03:00 定时）
+#    与 agent 沙箱的 PATH 都不含它 → 所有 `pnpm add` command-not-found，且 stderr 被吞 →
+#    误报为"依赖解析/下载失败"（11 个插件全部隔离测试失败）。本脚本必须自带 pnpm 路径，
+#    不能依赖调用方的登录环境（用户终端跑得通、agent 跑不通，根因就在这里）。
+export PATH="$HOME/Library/pnpm/bin:$PATH"
 LOG="/tmp/dsh-plugin-updater.log"
 REPORT="$HOME/.dsh/plugin-update-report.md"
 PROFILE="$HOME/.dsh/profiles/web"
