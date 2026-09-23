@@ -19,8 +19,17 @@ REPORT="$HOME/.dsh/plugin-update-report.md"
 PROFILE="$HOME/.dsh/profiles/web"
 STAGING="$HOME/.dsh/profiles/web-staging"
 LABEL="com.user.dsh-web"
-PORT=3199
+PORT=3199                       # staging 兜底端口（实际优先 free_port 找空闲口）
 MODE="${1:-interactive}"
+
+# ---- 安全闸（2026-09-23 事故后新增；用户指令：严格沙盒管理、绝不随意更新）----
+# HOLD：永不被自动更新（DP_ALLOW 点名也无效，须人工评估后先从名单移除）
+HOLD_PKGS="dsh-checkpoint-rewind dsh-checkpoint-diff"
+# DP_ALLOW：--auto 模式下只有被点名的包才允许应用；默认空 = 只报告、不动插件树
+ALLOW_PKGS="${DP_ALLOW:-}"
+# 正式实例启动日志（com.user.dsh-web 的 StandardOut）与致命标记
+DP_LOG="${DP_WEB_LOG:-/tmp/dsh-web.log}"
+FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: '
 
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
 
@@ -141,30 +150,48 @@ PY
 }
 
 # --- 2. staging 隔离自检：CoW 复制 + 独立端口起 web ---
+free_port() {   # 真空闲端口：避免被残留监听器假应答（2026-09-23 事故教训）
+    local q
+    for q in $(seq 3200 3299); do
+        lsof -tiTCP:"$q" -sTCP:LISTEN >/dev/null 2>&1 || { echo "$q"; return 0; }
+    done
+    echo "$PORT"
+}
 staging_test() {  # $1 = pkg@newver
-    local cand="$1"
+    local cand="$1" spid lp
     log "🔬 隔离测试 $cand ..."
+    if echo " $HOLD_PKGS " | grep -q " ${cand%@*} "; then
+        log "   ⏸ HOLD 名单，跳过隔离测试"; return 1
+    fi
     rm -rf "$STAGING"
     cp -cR "$PROFILE" "$STAGING" 2>/dev/null || cp -R "$PROFILE" "$STAGING"
     rm -rf "$STAGING/node_modules/.cache" 2>/dev/null
     if ! (cd "$STAGING" && pnpm add "$cand" --prefer-offline >/dev/null 2>&1); then
         log "   ❌ pnpm add 失败（依赖解析/下载）"; return 1
     fi
-    # 起 staging web 到独立端口，5s 内要能响应
+    # 起 staging web 到【真空闲】端口，并要求监听者就是刚启动的进程
+    PORT=$(free_port)
+    : > /tmp/dsh-staging.log
     ( cd "$STAGING" && nohup /opt/homebrew/bin/dsh web --port "$PORT" --no-open > /tmp/dsh-staging.log 2>&1 & echo $! > /tmp/dsh-staging.pid )
+    sleep 1; spid=$(cat /tmp/dsh-staging.pid 2>/dev/null)
     local ok=0
-    for i in $(seq 1 15); do
-        sleep 2
+    for i in $(seq 1 12); do
+        sleep 3
         code=$(curl -s -m 3 -o /dev/null -w "%{http_code}" "http://127.0.0.1:$PORT" 2>/dev/null)
-        if [[ "$code" =~ ^(200|302|401)$ ]]; then ok=1; break; fi
-        if ! kill -0 $(cat /tmp/dsh-staging.pid 2>/dev/null) 2>/dev/null; then break; fi
+        lp=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1)
+        if [[ "$code" =~ ^(200|302|401)$ && -n "$lp" && "$lp" = "$spid" ]]; then ok=1; break; fi
+        kill -0 "$spid" 2>/dev/null || break
     done
-    kill $(cat /tmp/dsh-staging.pid 2>/dev/null) 2>/dev/null
-    sleep 1
-    # 补杀 staging 子进程
-    for p in $(lsof -tiTCP:$PORT -sTCP:LISTEN 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
-    if [[ "$ok" -eq 1 ]]; then log "   ✅ 通过（web 正常响应）"; return 0; fi
-    log "   ❌ 失败（web 未健康启动）—— 见 /tmp/dsh-staging.log 尾部："
+    # 启动日志致命标记：HTTP 码可能假通过，日志不会（2026-09-23 事故真判据）
+    if grep -qaE "$FATAL_RE" /tmp/dsh-staging.log 2>/dev/null; then
+        log "   ❌ staging 启动日志含致命标记："
+        grep -aE "$FATAL_RE" /tmp/dsh-staging.log | head -2 | cut -c1-160 | tee -a "$LOG"
+        ok=0
+    fi
+    kill "$spid" 2>/dev/null; sleep 1
+    for p in $(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+    if [[ "$ok" -eq 1 ]]; then log "   ✅ 通过（HTTP 正常，端口 ${PORT}，监听者 PID ${spid}，日志无致命标记）"; return 0; fi
+    log "   ❌ 失败（未健康启动或日志含致命标记）—— 见 /tmp/dsh-staging.log 尾部："
     tail -3 /tmp/dsh-staging.log 2>/dev/null | tee -a "$LOG"
     return 1
 }
@@ -178,13 +205,35 @@ apply() {  # $1 = pkg@newver
     log "   ✅ 已更新 $cand"
 }
 
-rollback() {
-    log "🚨 健康检查失败，回滚..."
+web_lines() { wc -l < "$DP_LOG" 2>/dev/null | tr -dc '0-9'; }
+
+# 应用后健康门禁：HTTP 健康 **且** 启动日志无致命标记
+# （staging 通过 ≠ 正式可用 —— 2026-09-23 事故：staging 判通过，正式启动被插件树毒死）
+gate_check() {   # $1 = 重启前的日志行数（只检查增量）
+    local i code hit
+    for i in $(seq 1 12); do
+        sleep 3
+        code=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
+        [[ "$code" =~ ^(200|302|401)$ ]] && break
+    done
+    if ! [[ "$code" =~ ^(200|302|401)$ ]]; then log "   ❌ 门禁：重启后 HTTP $code"; return 1; fi
+    hit=$(tail -n +"$1" "$DP_LOG" 2>/dev/null | grep -aE "$FATAL_RE" | head -3)
+    if [[ -n "$hit" ]]; then
+        log "   ❌ 门禁：启动日志出现致命标记 →"
+        printf '%s\n' "$hit" | cut -c1-170 | sed 's/^/      /' | tee -a "$LOG"
+        return 1
+    fi
+    log "   ✅ 门禁通过（HTTP $code，日志无致命标记）"; return 0
+}
+
+rollback() {   # 真回滚：恢复快照并重装（旧版只 kickstart、根本没恢复 —— 本次事故的缺口）
+    log "🚨 回滚：恢复 $SNAP 的 package.json + pnpm-lock.yaml 并重装..."
+    local n; n=$(web_lines); n=${n:-0}
+    cp "$SNAP/package.json" "$PROFILE/" 2>/dev/null
+    cp "$SNAP/pnpm-lock.yaml" "$PROFILE/" 2>/dev/null
+    ( cd "$PROFILE" && pnpm install >/dev/null 2>&1 )
     launchctl kickstart -k "gui/$(id -u)/$LABEL"
-    sleep 8
-    code=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
-    log "回滚后 HTTP: $code"
-    [[ "$code" =~ ^(200|302|401)$ ]] && log "✅ 已恢复" || log "❌ 仍需人工处理（dp-status / 查看日志）"
+    if gate_check "$n"; then log "✅ 已回滚并恢复健康"; else log "❌ 回滚后仍不健康 —— 需人工介入（看 $DP_LOG）"; fi
 }
 
 # --- 主流程 ---
@@ -227,6 +276,18 @@ rm -f /tmp/dsh-pending.txt
 for ENTRY in "${UPDATES[@]}"; do
     IFS='|' read -r PKG OLD NEW <<< "$ENTRY"
     CAND="$PKG@$NEW"
+    # ① HOLD 名单：永不自动更新（2026-09-23 事故后用户指令）
+    if echo " $HOLD_PKGS " | grep -q " $PKG "; then
+        log "   ⏸ $PKG 在 HOLD 名单 → 跳过（须人工评估后先从名单移除）"
+        report_append "- ⏸️ $PKG: $OLD → ${NEW}（HOLD 名单，永不自动更新）"
+        continue
+    fi
+    # ② --auto 必须点名授权（DP_ALLOW），否则只报告不应用
+    if [[ "$MODE" == "--auto" ]] && ! echo " $ALLOW_PKGS " | grep -q " $PKG "; then
+        log "   🛑 $PKG 未被 DP_ALLOW 点名 → 仅报告，不应用"
+        report_append "- 🛑 $PKG: $OLD → ${NEW}（未授权；需 DP_ALLOW 点名）"
+        continue
+    fi
     if [[ "$MODE" == "--auto" ]]; then
         if staging_test "$CAND"; then
             if apply "$CAND"; then
@@ -250,32 +311,23 @@ for ENTRY in "${UPDATES[@]}"; do
 done
 report_append ""
 
-# 重启正式实例 + 健康检查
+# 重启正式实例 + 健康门禁（失败自动回滚）—— 2026-09-23 加固
 if [[ -n "$(ls "$SNAP" 2>/dev/null)" ]]; then
+    PRE_LINES=$(web_lines); PRE_LINES=${PRE_LINES:-0}
     if [[ "${DELAY_RESTART:-0}" == "1" ]]; then
-        # agent 会话内自动更新：延迟 3s 重启，让当前工具调用先返回（防自杀中断）
-        log "🔄 延迟重启 dsh web（3s）..."
-        nohup bash -c "sleep 3 && launchctl kickstart -k gui/\$(id -u)/$LABEL" > /tmp/dsh-restart.log 2>&1 &
-        log "  重启已调度，健康检查延迟进行"
-        # 延迟健康检查（重启后 12s 检查）
-        nohup bash -c "sleep 15; code=\$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3080 2>/dev/null); if echo \"\$code\" | grep -qE '200|302|401'; then echo \"[$(date '+%H:%M:%S')] 重启后健康 HTTP \$code\" >> $LOG; echo \"## 结果：✅ 重启后健康（HTTP \${code}）\" >> $REPORT; else echo \"[$(date '+%H:%M:%S')] ❌ 重启后不健康 HTTP \$code\" >> $LOG; echo \"## 结果：❌ 重启后不健康（HTTP \${code}）—— 需回滚 \$SNAP\" >> $REPORT; fi" > /dev/null 2>&1 &
+        # agent 会话内更新：延迟 3s 重启，让当前工具调用先返回（防自杀中断）
+        log "🔄 重启 dsh web（延迟 3s）..."
+        nohup bash -c "sleep 3 && launchctl kickstart -k gui/\$(id -u)/$LABEL" >/dev/null 2>&1 &
+        sleep 7
     else
         log "🔄 重启 dsh web..."
         launchctl kickstart -k "gui/$(id -u)/$LABEL"
-        sleep 8
-        code=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
-        if [[ "$code" =~ ^(200|302|401)$ ]]; then
-            log "✅ dsh web 健康 (HTTP $code)"
-            report_append "## 结果：✅ dsh web 健康（HTTP ${code}）"
-        else
-            log "❌ dsh web 不健康 (HTTP $code)"
-            report_append "## 结果：❌ dsh web 不健康（HTTP ${code}），已回滚"
-            # 回滚 package.json + lockfile
-            cp "$SNAP/package.json" "$PROFILE/" 2>/dev/null
-            cp "$SNAP/pnpm-lock.yaml" "$PROFILE/" 2>/dev/null
-            (cd "$PROFILE" && pnpm install >/dev/null 2>&1)
-            rollback
-        fi
+    fi
+    if gate_check "$PRE_LINES"; then
+        report_append "## 结果：✅ dsh web 健康（HTTP 正常，启动日志无致命标记）"
+    else
+        report_append "## 结果：❌ 健康门禁失败，已自动回滚到 $SNAP"
+        rollback
     fi
     report_append ""
 fi
