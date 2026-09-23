@@ -315,6 +315,14 @@ report_append ""
 
 # 重启正式实例 + 健康门禁（失败自动回滚）—— 2026-09-23 加固
 if [[ -n "$(ls "$SNAP" 2>/dev/null)" ]]; then
+    if [[ "${DP_NO_RESTART:-0}" == "1" ]]; then
+        # 遵先生纪律：agent 不替先生重启 dsh web。只应用、不重启，重启时机由先生选。
+        log "⏸ DP_NO_RESTART=1：更新已应用但不重启（先生自选时机重启生效）"
+        report_append "## 结果：⏸ 已应用，等待先生重启生效（回滚快照：$SNAP）"
+        report_append ""
+        log "=== 结束 ==="
+        exit 0
+    fi
     PRE_LINES=$(web_lines); PRE_LINES=${PRE_LINES:-0}
     if [[ "${DELAY_RESTART:-0}" == "1" ]]; then
         # agent 会话内更新：延迟 3s 重启，让当前工具调用先返回（防自杀中断）
