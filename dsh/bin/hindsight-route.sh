@@ -101,7 +101,15 @@ case "$MODE" in
              log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；记忆处理走云端"
              exit 0 ;;
         esac
-        ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1 && log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}）→ 已请求游戏本启动"
+        if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then
+           log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}）→ 已请求游戏本启动"
+           # ★ 远端 ollama 一旦被停/重启，daemon 的 HTTP 连接池就会陈旧（表现为空错误
+           #   "Ollama connection error after 2 attempts:" → retain 掉云端）。拉起游戏本后清一次池。
+           #   2026-09-23 经先生定夺加入；背景见技能 §连接池陈旧。
+           sleep 3
+           launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
+             && log "已顺带清 hindsight 连接池（kickstart daemon）"
+        fi
      elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ] && [ "$hbusy" = "0" ]; then
         if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
         # ⚠️ 不要掐断正在干活的本地算力（2026-09-22 事故）：判据只看"会话是否安静"，但 hindsight 的
