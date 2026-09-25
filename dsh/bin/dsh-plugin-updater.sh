@@ -25,6 +25,10 @@ MODE="${1:-interactive}"
 # ---- 安全闸（2026-09-23 事故后新增；用户指令：严格沙盒管理、绝不随意更新）----
 # HOLD：永不被自动更新（DP_ALLOW 点名也无效，须人工评估后先从名单移除）
 HOLD_PKGS="dsh-checkpoint-rewind dsh-checkpoint-diff"
+# 2026-09-25 追加：这 4 个声明了「宿主下限 dsh >= 0.1.7-rc.2 / 0.1.7-alpha.1」，而本机为 0.1.5-rc.3
+#   → 装上很可能起不来（0.1.7 还改了 settings API）。待先生决定升级本体后再从名单移除。
+#   （对应 npm 字段：dsh.engines.dsh / dsh.compatibility.dsh）
+HOLD_PKGS="$HOLD_PKGS @linxin666/dsh-client-ui-git-graph @linxin666/dsh-client-ui-skill-explorer @linxin666/dsh-remote-web-ui @xmanrui/dsh-im"
 # DP_ALLOW：--auto 模式下只有被点名的包才允许应用；默认空 = 只报告、不动插件树
 ALLOW_PKGS="${DP_ALLOW:-}"
 # 正式实例启动日志（com.user.dsh-web 的 StandardOut）与致命标记
