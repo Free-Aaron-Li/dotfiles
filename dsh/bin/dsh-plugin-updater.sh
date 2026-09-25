@@ -35,6 +35,44 @@ ALLOW_PKGS="${DP_ALLOW:-}"
 DP_LOG="${DP_WEB_LOG:-/tmp/dsh-web.log}"
 FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: '
 
+# ---- 宿主版本兼容闸门（2026-09-25 事故后新增）----
+# 事故：dsh-better-sidebar 0.21.1 把宿主下限只写在 peerDependencies（@deepseek-ai/dsh-* ^0.1.7-rc.1），
+#   而 HOLD 名单当时只筛 dsh.engines.dsh / dsh.compatibility.dsh 两个字段 → 整条漏筛 → 装到
+#   0.1.5-rc.3 上，客户端原生侧栏注册冲突：sidebarRight: tab type id "dsh-better-sidebar:files" is already registered。
+# 闸门覆盖三类声明：① dsh.engines.dsh ② dsh.compatibility.dsh ③ peerDependencies 里的 @deepseek-ai/dsh*
+# 语义：判定「宿主不满足」→ 拦截；未声明 / 取不到元数据 / 范围无法解析 → 放行（fail-open，仅记 UNPARSED）。
+# 强制放行：DP_FORCE=1（须先生逐包点头后临时用）；宿主版本可覆盖：DP_HOST_DSH_VERSION。
+COMPAT_HELPER="$HOME/.files/dsh/bin/dsh-host-compat.py"
+host_dsh_version() {
+    if [[ -n "${DP_HOST_DSH_VERSION:-}" ]]; then echo "$DP_HOST_DSH_VERSION"; return 0; fi
+    local p v
+    for p in /opt/homebrew/lib/node_modules/@deepseek-ai/dsh/package.json \
+             "$(npm root -g 2>/dev/null || true)/@deepseek-ai/dsh/package.json"; do
+        [[ -f "$p" ]] || continue
+        v=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$p" 2>/dev/null || true)
+        [[ -n "$v" ]] && { echo "$v"; return 0; }
+    done
+    return 1
+}
+HOST_DSH_VERS="$(host_dsh_version || true)"
+
+compat_gate() {   # $1 = pkg@ver；0=放行 1=拦截（原因写日志 + /tmp/dsh-compat-reason.txt）
+    local cand="$1" out rc
+    if [[ "${DP_FORCE:-0}" == "1" ]]; then log "   ⚠️ DP_FORCE=1 → 跳过宿主兼容闸门"; return 0; fi
+    if [[ -z "$HOST_DSH_VERS" ]]; then log "   ⚠️ 兼容闸门：宿主版本未知 → 放行（无法判定）"; return 0; fi
+    if [[ ! -f "$COMPAT_HELPER" ]]; then log "   ⚠️ 兼容闸门：缺 $COMPAT_HELPER → 放行"; return 0; fi
+    out=$(python3 "$COMPAT_HELPER" "$cand" "$HOST_DSH_VERS" 2>&1); rc=$?
+    if [[ "$rc" -eq 1 ]]; then
+        printf '%s\n' "$out" | cut -c1-200 | sed 's/^/      /' | tee -a "$LOG"
+        log "   ⛔ $cand 与宿主 dsh $HOST_DSH_VERS 不兼容 → 拦截（强制需 DP_FORCE=1）"
+        printf '%s\n' "$out" > /tmp/dsh-compat-reason.txt
+        return 1
+    fi
+    [[ -n "$out" ]] && log "   ℹ️ 兼容闸门放行（$out）"
+    return 0
+}
+
+
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
 
 # 报告初始化：新一天覆盖，同一天追加
@@ -286,6 +324,12 @@ for ENTRY in "${UPDATES[@]}"; do
     if echo " $HOLD_PKGS " | grep -q " $PKG "; then
         log "   ⏸ $PKG 在 HOLD 名单 → 跳过（须人工评估后先从名单移除）"
         report_append "- ⏸️ $PKG: $OLD → ${NEW}（HOLD 名单，永不自动更新）"
+        continue
+    fi
+    # ①.5 宿主版本兼容闸门：宿主下限高于本机 dsh 的候选一律拦截（2026-09-25 事故）
+    if ! compat_gate "$CAND"; then
+        reason=$(head -1 /tmp/dsh-compat-reason.txt 2>/dev/null | cut -c1-120)
+        report_append "- ⛔ $PKG: $OLD → ${NEW}（宿主不兼容，已拦截：$reason）"
         continue
     fi
     # ② --auto 必须点名授权（DP_ALLOW），否则只报告不应用
