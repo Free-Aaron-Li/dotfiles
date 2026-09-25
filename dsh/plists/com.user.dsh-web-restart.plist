@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.user.dsh-web-restart</string>
+    <key>ProgramArguments</key><array><string>/bin/bash</string><string>-c</string><string>sleep 60; exec /Users/lijc/.files/dsh/bin/dsh-web-restart.sh</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>StandardOutPath</key><string>/tmp/dsh-web-restart.out.log</string>
+    <key>StandardErrorPath</key><string>/tmp/dsh-web-restart.err.log</string>
+</dict>
+</plist>
