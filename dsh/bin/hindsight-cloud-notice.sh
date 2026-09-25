@@ -49,6 +49,10 @@ for b in ["coding-agent::harness","coding-agent::life","coding-agent::learning",
         rows.append((t.strftime("%H:%M"), (i.get("scope") or "")[:20]))
 if rows:
     print("⚠️ 近10分钟 %d 次调用走了云端：%s" % (len(rows), "; ".join("%s %s"%r for r in rows[:4])))
+    if len(rows) > 60:
+        print("🔴 云端调用异常密集（近10分钟 %d 次）—— 疑似重试风暴，须立即处置" % len(rows))
+    if len(rows) > 150:
+        print("STORM:%d" % len(rows))
 PY
 )
 STORM_LINE=$(printf '%s' "$CLOUD" | grep '^STORM:' || true)
