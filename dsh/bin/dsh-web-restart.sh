@@ -20,10 +20,16 @@ else
     { echo "RESULT=UNHEALTHY"; echo "HTTP=$CODE"; } >> "$OUT"
 fi
 # 插件面证据：remote-web-ui 是否挂载 + 配对状态
-(cd "$HOME/.dsh/profiles/web" && dsh web --dump-config 2>/dev/null | grep -a -A4 'id: remote-web-ui' | head -6) >> "$OUT" 2>/dev/null || true
-curl -s -m 6 http://127.0.0.1:3080/api/pair/status >> "$OUT" 2>/dev/null || echo "pair/status 未响应" >> "$OUT"
+
+(cd "$HOME/.dsh/profiles/web" && dsh web --dump-config 2>/dev/null | grep -a '^# == ' | sed 's/^# == //' | grep -v '^/' | sort -u) >> "$OUT" 2>/dev/null || true
 echo >> "$OUT"
-python3 "$HOME/env/dsh/scripts/security/audit-log.py" "装回 dsh-remote-web-ui@0.4.2 并重启生效（手机远程恢复）" "~/.dsh/profiles/web（bundles 16）+ launchd com.user.dsh-web" "闸门预检→官方通道 add→回填 publicBaseUrl→延迟 kickstart+门禁" "$(tr '\n' ' ' < "$OUT" | cut -c1-400)" "0.4.2 声明 dsh.engines.dsh>=0.1.7-rc.2，与本体 0.1.7-rc.2 兼容（闸门 rc=0）；0.3.24 因 settings scope 在 0.1.7 上不兼容，已于升级时删除" >> "$LOG" 2>&1 || log "WARN 审计失败"
+LABEL="${1:-排定的 dsh web 重启}"
+python3 "$HOME/env/dsh/scripts/security/audit-log.py" \
+  "dsh web 重启：$LABEL" \
+  "launchd com.user.dsh-web" \
+  "kickstart → HTTP + 启动日志门禁（含 startup failed / settings 破坏面判据）" \
+  "$(tr '\n' ' ' < "$OUT" | cut -c1-400)" \
+  "结果与装配树见 /tmp/dsh-web-restart.out" >> "$LOG" 2>&1 || log "WARN 审计失败"
 log "=== 结束 ==="
 rm -f "$HOME/Library/LaunchAgents/com.user.dsh-web-restart.plist"
 launchctl bootout "gui/$(id -u)/com.user.dsh-web-restart" 2>/dev/null
