@@ -51,7 +51,15 @@ if rows:
     print("⚠️ 近10分钟 %d 次调用走了云端：%s" % (len(rows), "; ".join("%s %s"%r for r in rows[:4])))
 PY
 )
+STORM_LINE=$(printf '%s' "$CLOUD" | grep '^STORM:' || true)
+CLOUD=$(printf '%s' "$CLOUD" | grep -v '^STORM:' || true)
 if [ -n "$CLOUD" ]; then echo "$CLOUD" >> "$TMP"; NOTE=1; fi
+# 熔断：真风暴（>150 次/10 分钟）→ 停 daemon 止血（标记文件供路由脚本在窗口结束时恢复）
+if printf '%s' "$STORM_LINE" | grep -q '^STORM:'; then
+  launchctl bootout "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+  : > "$HOME/.dsh/hindsight-daemon-paused"
+  echo "🔴 已自动停 hindsight daemon（云端调用风暴熔断）—— 需人工确认后再恢复" >> "$TMP"; NOTE=1
+fi
 
 cp "$TMP" "$FLAG"                      # 标志始终反映当前状态
 if [ "$NOTE" = "1" ]; then             # 仅异常/云端用量写日志
