@@ -81,6 +81,19 @@ else
     echo "- ✅ mole：无 sudo 待办" >> "$ROUTINE"
 fi
 
+# 🧪 DSH v4 源字段补丁守卫（2026-09-25 加：防插件升级覆盖本地补丁）
+GUARD_SH="$HOME/.files/dsh/bin/dsh-v4-source-guard.sh"
+if [[ -x "$GUARD_SH" ]]; then
+    GUARD_LINE=$("$GUARD_SH" 2>/dev/null | head -1)
+    if [[ "$GUARD_LINE" == OK* ]]; then
+        echo "- ✅ v4 源补丁：插件侧无裸 \`kind:'plugin'\` 构造" >> "$ROUTINE"
+    else
+        echo "- ❌ v4 源补丁：**插件升级覆盖了本地补丁** → \`python3 ~/.files/dsh/bin/patch_v4_plugin_sources.py --apply --profile all\` 后重启 DSH（否则新会话写 v4 会整轮失败）" >> "$ROUTINE"
+    fi
+else
+    echo "- ⚠️ v4 源补丁：守卫脚本缺失（~/.files/dsh/bin/dsh-v4-source-guard.sh）" >> "$ROUTINE"
+fi
+
 # 🔄 重启提醒（2026-09-06 加：uptime >10 天或 WindowServer 高占用时提醒）
 RESTART_HINT=""
 UPTIME_DAYS=$(uptime 2>/dev/null | sed -E 's/.*up ([0-9]+) days.*/\1/' | grep -E '^[0-9]+$' || echo 0)
