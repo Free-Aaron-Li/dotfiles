@@ -210,5 +210,33 @@ else
     echo "- ❌ hindsight-api 二进制缺失 → 需 uv tool install hindsight-api" >> "$ROUTINE"
 fi
 
+# 6. 上游适配监测（2026-09-25 先生指令：fork 只是权宜，上游可行就切回原插件）
+#    基线 = 0.7.0（本机装它时撞过 format v4 message requires a producer-owned source kind）
+HZ_UP=$(curl -s -m 10 "https://registry.npmjs.org/@vectorize-io%2Fhindsight-coding-agents/latest" 2>/dev/null | python3 -c "import sys,json;print(json.load(sys.stdin).get('version',''))" 2>/dev/null)
+HZ_NOW=$(python3 -c "
+import json
+try:
+    d = json.load(open('$HOME/.dsh/profiles/web/package.json'))['dependencies']
+    hit = [k for k in d if 'hindsight-coding-agents' in k]
+    print(','.join(hit) if hit else '未装')
+except Exception:
+    print('未知')" 2>/dev/null)
+if [[ -n "$HZ_UP" ]]; then
+    HZ_NEWER=$(python3 -c "
+import re
+def p(v):
+    m = re.match(r'^(\d+)\.(\d+)\.(\d+)', v or '')
+    return tuple(int(x) for x in m.groups()) if m else None
+a, b = p('$HZ_UP'), p('0.7.0')
+print('YES' if a and b and a > b else 'NO')" 2>/dev/null)
+    if [[ "$HZ_NEWER" == "YES" ]]; then
+        echo "- 🔄 **上游 hindsight 已发 ${HZ_UP}**（本机现用 fork：${HZ_NOW}）→ 先生指令：可评估切回原插件（先隔离验证 v4，见技能 hindsight-coding-agent）" >> "$ROUTINE"
+    else
+        echo "- ⏸ hindsight 上游仍为 ${HZ_UP}（未超基线 0.7.0，v4 未适配）→ 继续用 fork：${HZ_NOW}" >> "$ROUTINE"
+    fi
+else
+    echo "- ⚠️ hindsight 上游版本查询失败（网络/注册表）" >> "$ROUTINE"
+fi
+
 # 输出供 agent 读取
 cat "$ROUTINE"
