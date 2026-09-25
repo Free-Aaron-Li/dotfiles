@@ -13,6 +13,8 @@
 # 本脚本由 launchd com.user.memsearch-maintenance 每日 11:35 调用。
 # runner 自带 24h due-state 门控：内容没变会直接 skip（不调云端），真有新内容才消耗。
 # 用法：可手动跑；MEMSEARCH_MAINT_FORCE=1 可强制忽略 due-state。
+#
+# 审计口径（2026-09-25 先生定）：**成功也写审计链** —— 每次运行一条，OK / FAIL / SKIP 都留痕。
 # ============================================================
 set -uo pipefail
 export PATH="/Users/lijc/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -27,21 +29,35 @@ PROJECTS=("$HOME/env/harness" "$HOME/env/life" "$HOME/env/learning")
 mkdir -p "$LOGDIR"; touch "$LOG"
 log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 
+# 每次运行都写审计链（先生 2026-09-25 决定：成功也留痕）
+audit() {
+    local result
+    result=$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-380)
+    python3 "$AUDIT" \
+        "定时作业：memsearch 维护" \
+        "launchd com.user.memsearch-maintenance（每日 11:35）" \
+        "maintenance-runner.py --platform dsh（harness/life/learning）${FORCE:+ --force}" \
+        "${result:--}" \
+        "日志 ~/.dsh/logs/memsearch-maintenance.log" >> "$LOG" 2>&1 || log "WARN 审计写入失败"
+}
+
 # 自锁：防止手动跑与 11:35 定时跑撞车。
 # 实测教训（2026-09-25 首次试跑 + 定时跑同时发生）：runner 的 per-task 锁会让部分任务
 # 变成 locked 被跳过，且两个实例对同一个 .maintenance-state.json 做读-改-写，会互相覆盖。
 LOCKDIR="$LOGDIR/.memsearch-maintenance.lock"
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
     if [[ -n "$(find "$LOCKDIR" -maxdepth 0 -mmin +120 2>/dev/null)" ]]; then
-        rm -rf "$LOCKDIR"; mkdir "$LOCKDIR" 2>/dev/null || { log "另一实例在跑，跳过"; exit 0; }
+        rm -rf "$LOCKDIR"
+        mkdir "$LOCKDIR" 2>/dev/null || { log "另一实例在跑，跳过"; audit "SKIP：另一实例在跑"; exit 0; }
     else
-        log "另一实例在跑，跳过"; exit 0
+        log "另一实例在跑，跳过"; audit "SKIP：另一实例在跑"; exit 0
     fi
 fi
 trap 'rmdir "$LOCKDIR" 2>/dev/null' EXIT
 
 if [[ ! -f "$RUNNER" ]]; then
     log "跳过：插件 runner 不存在（memsearch-dsh 已卸载？）$RUNNER"
+    audit "SKIP：插件 runner 不存在（memsearch-dsh 已卸载？）"
     exit 0
 fi
 
@@ -61,6 +77,7 @@ for P in "${PROJECTS[@]}"; do
         TAIL=$(tail -c 400 "$ERR" | tr '\n' ' ')
         log "❌ $P rc=$RC :: $TAIL"
         DETAIL="$DETAIL | $P rc=$RC: $TAIL"
+        SUMMARY="$SUMMARY ${P##*/}:rc=$RC"
     else
         ACT=$(printf '%s' "$OUT" | python3 -c "
 import sys, json
@@ -70,7 +87,7 @@ except Exception:
     print('(解析失败)')
 " 2>/dev/null)
         log "✅ $P :: ${ACT:-（无输出）}"
-        SUMMARY="$SUMMARY $P:${ACT:-?}"
+        SUMMARY="$SUMMARY ${P##*/}:${ACT:-?}"
     fi
     rm -f "$ERR"
 done
@@ -81,14 +98,9 @@ if [[ $(wc -l < "$LOG" 2>/dev/null || echo 0) -gt 2000 ]]; then
 fi
 
 log "=== 结束（$RESULT）==="
-
-# 只在失败时写审计链：日常巡检不刷链，异常必留痕
-if [[ "$RESULT" != "OK" ]]; then
-    python3 "$AUDIT" \
-        "定时作业：memsearch 维护" \
-        "launchd com.user.memsearch-maintenance（每日 11:35）" \
-        "maintenance-runner.py --platform dsh（harness/life/learning）" \
-        "FAIL$DETAIL" \
-        "日志 ~/.dsh/logs/memsearch-maintenance.log" >> "$LOG" 2>&1 || log "WARN 审计写入失败"
+if [[ "$RESULT" == "OK" ]]; then
+    audit "OK$SUMMARY"
+else
+    audit "FAIL$SUMMARY |$DETAIL"
 fi
 exit 0
