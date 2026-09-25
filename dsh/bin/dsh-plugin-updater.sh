@@ -33,7 +33,7 @@ HOLD_PKGS="$HOLD_PKGS @linxin666/dsh-client-ui-git-graph @linxin666/dsh-client-u
 ALLOW_PKGS="${DP_ALLOW:-}"
 # 正式实例启动日志（com.user.dsh-web 的 StandardOut）与致命标记
 DP_LOG="${DP_WEB_LOG:-/tmp/dsh-web.log}"
-FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate'
+FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate|ctx\.settings\.register is not a function|settings scope|producer-owned source kind'
 
 # ---- 宿主版本兼容闸门（2026-09-25 事故后新增）----
 # 事故：dsh-better-sidebar 0.21.1 把宿主下限只写在 peerDependencies（@deepseek-ai/dsh-* ^0.1.7-rc.1），
@@ -326,6 +326,16 @@ for ENTRY in "${UPDATES[@]}"; do
         log "   ⏸ $PKG 在 HOLD 名单 → 跳过（须人工评估后先从名单移除）"
         report_append "- ⏸️ $PKG: $OLD → ${NEW}（HOLD 名单，永不自动更新）"
         continue
+    fi
+    # ①.4 无声明闸门：完全不声明宿主下限的候选默认只报告（2026-09-25 dsh-at-file 事故模式）
+    #      要更新必须 DP_ALLOW_UNDECLARED="包名 包名" 单独点名（比 DP_ALLOW 更高一档）
+    if [[ " ${DP_ALLOW_UNDECLARED:-} " != *" $PKG "* ]]; then
+        python3 "$COMPAT_HELPER" "$CAND" "${HOST_DSH_VERS:-0.0.0}" declare >/dev/null 2>&1
+        if [[ $? -eq 3 ]]; then
+            log "   📋 $PKG 未声明宿主下限 → 只报告不更新（要更新须 DP_ALLOW_UNDECLARED 点名）"
+            report_append "- 📋 $PKG: $OLD → ${NEW}（未声明宿主下限，默认只报告）"
+            continue
+        fi
     fi
     # ①.5 宿主版本兼容闸门：宿主下限高于本机 dsh 的候选一律拦截（2026-09-25 事故）
     if ! compat_gate "$CAND"; then

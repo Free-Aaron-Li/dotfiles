@@ -18,6 +18,11 @@ mkdir -p "$SNAP"
 cp "$HOME/.dsh/profiles/web/package.json" "$HOME/.dsh/profiles/web/pnpm-lock.yaml" "$SNAP/" 2>/dev/null
 log "快照: $SNAP"
 PRE=$(wc -l < "$WEBLOG" 2>/dev/null | tr -dc '0-9'); PRE=${PRE:-0}
+# 装配树快照（2026-09-25 加）：本体升级最容易「悄悄掉挂载」（memsearch 那次）
+# 官方 --dump-config 给出权威合成树，取 bundle 层清单前后对比
+asm() { (cd "$HOME/.dsh/profiles/web" && dsh web --dump-config 2>/dev/null | grep -a '^# == ' | sed 's/^# == //' | sort -u); }
+asm > "$SNAP/assembly-before.txt" 2>/dev/null || true
+echo "装配树(before): $(wc -l < "$SNAP/assembly-before.txt" 2>/dev/null | tr -dc '0-9') 层"
 
 if ! npm install -g "@deepseek-ai/dsh@$NEW" --cache "$CACHE" >> "$LOG" 2>&1; then
     log "❌ npm 安装失败 → 保持旧版不动"
@@ -31,7 +36,7 @@ else
         CODE=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
         [[ "$CODE" =~ ^(200|302|401)$ ]] && break
     done
-    HIT=$(tail -n +"$PRE" "$WEBLOG" 2>/dev/null | grep -aE 'plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate' | head -3)
+    HIT=$(tail -n +"$PRE" "$WEBLOG" 2>/dev/null | grep -aE 'plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate|ctx\.settings\.register is not a function|settings scope|producer-owned source kind' | head -3)
     if [[ "$CODE" =~ ^(200|302|401)$ && -z "$HIT" && "$V" == "$NEW" ]]; then
         log "✅ 门禁通过（HTTP $CODE，版本 $V，日志无致命标记）"
         { echo "RESULT=OK"; echo "VERSION=$V"; echo "HTTP=$CODE"; } >> "$OUT"
@@ -55,6 +60,14 @@ python3 "$HOME/env/dsh/scripts/security/audit-log.py" \
   "干跑证据：0.1.7-rc.2 + 真实 profile 隔离启动 HTTP=401 无致命标记，仅 dsh-at-file 未激活（上游 ctx.settings.register 未适配）；wrapper 降级陷阱已修" \
   >> "$LOG" 2>&1 || log "WARN 审计留痕失败"
 
+asm > "$SNAP/assembly-after.txt" 2>/dev/null || true
+DROPPED=$(comm -23 "$SNAP/assembly-before.txt" "$SNAP/assembly-after.txt" 2>/dev/null | grep -v "^/Users" | tr '\n' ' ')
+if [[ -n "$DROPPED" ]]; then
+    log "⚠️ 装配树掉了挂载层：$DROPPED"
+    echo "DROPPED=$DROPPED" >> "$OUT"
+else
+    log "✅ 装配树无掉层"
+fi
 log "=== 结束 ==="
 rm -f "$PLIST"                                        # 必须先 rm 再 bootout（否则自杀，plist 残留）
 launchctl bootout "gui/$(id -u)/com.user.dsh-core-upgrade" 2>/dev/null

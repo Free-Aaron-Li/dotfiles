@@ -112,9 +112,10 @@ def any_alt(host, rng):
 
 def main():
     if len(sys.argv) < 3:
-        print("用法: dsh-host-compat.py <pkg>@<version> <host-version>", file=sys.stderr)
+        print("用法: dsh-host-compat.py <pkg>@<version> <host-version> [declare]", file=sys.stderr)
         return 0
     cand, host = sys.argv[1], sys.argv[2]
+    mode = sys.argv[3] if len(sys.argv) > 3 else ""
     pkg, ver = cand.rsplit("@", 1)
 
     try:
@@ -137,7 +138,9 @@ def main():
             decls.append(("peer:" + k, str(v)))
 
     if not decls:
-        return 0                     # 未声明宿主下限 → 放行
+        # declare 模式：把「未声明宿主下限」作为独立信号返回（exit 3），供更新管线拦成「只报告」
+        # 依据：2026-09-25 dsh-at-file 翻车正是无声明包（升级后有 settings API 破坏但无人预警）
+        return 3 if mode == "declare" else 0
 
     bad, unparsed = [], []
     for label, rng in decls:
