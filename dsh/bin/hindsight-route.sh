@@ -106,7 +106,21 @@ case "$MODE" in
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
      # 安静时段：到点自动解除；窗口内一律不拉起，在跑则停机
      if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; fi
+     if [ -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
+        launchctl enable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+        launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.hindsight.daemon.plist" >/dev/null 2>&1
+        rm -f "$HOME/.dsh/hindsight-daemon-paused"
+        log "安静时段结束 → 已恢复 hindsight daemon（记忆处理回归本地）"
+     fi
      if in_quiet; then
+        # ★ 安静时段必须**停掉 daemon 本身**，否则记忆处理会整夜转到云端烧钱
+        #   （2026-09-25 事故：只关了游戏本、没停 daemon → 整夜 279 次 reflect 重试）
+        if [ ! -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
+           launchctl disable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+           launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+           : > "$HOME/.dsh/hindsight-daemon-paused"
+           log "安静时段 → 已停 hindsight daemon（避免整夜云端处理），窗口结束自动恢复"
+        fi
         if [ "$up" = "1" ]; then
            ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 \
              && log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 已请求游戏本停机（先生休息）"
