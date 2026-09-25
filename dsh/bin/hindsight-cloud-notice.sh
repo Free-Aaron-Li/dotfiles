@@ -22,7 +22,9 @@ if curl -s -m 4 -o /dev/null "$EP" 2>/dev/null; then
     echo "本地算力：🟡 服务在跑但空闲（游戏本可达；无模型驻留）" >> "$TMP"
   fi
 else
-  N=$(grep -a "LLM member 0 (ollama/qwen3:8b) failed" "$DLOG" 2>/dev/null | tail -80 | grep -ac "$(date -v-10M '+%Y-%m-%d %H:%M' | cut -c1-13)" || echo 0)
+  # 2026-09-25 修：grep -c 无匹配时返回 1，`|| echo 0` 会再输出一行 → "约 0\n0 次" 串行
+  N=$(grep -a "LLM member 0 (ollama/qwen3:8b) failed" "$DLOG" 2>/dev/null | tail -80 | grep -ac "$(date -v-10M '+%Y-%m-%d %H:%M' | cut -c1-13)" || true)
+  N=$(printf '%s' "${N:-0}" | head -1 | tr -dc '0-9'); N=${N:-0}
   echo "本地算力：❌ 未运行（游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）→ 记忆处理只能走云端" >> "$TMP"
   NOTE=1
 fi

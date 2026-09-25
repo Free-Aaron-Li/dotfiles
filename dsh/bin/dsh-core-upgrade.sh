@@ -31,7 +31,7 @@ else
         CODE=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
         [[ "$CODE" =~ ^(200|302|401)$ ]] && break
     done
-    HIT=$(tail -n +"$PRE" "$WEBLOG" 2>/dev/null | grep -aE 'plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: ' | head -3)
+    HIT=$(tail -n +"$PRE" "$WEBLOG" 2>/dev/null | grep -aE 'plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate' | head -3)
     if [[ "$CODE" =~ ^(200|302|401)$ && -z "$HIT" && "$V" == "$NEW" ]]; then
         log "✅ 门禁通过（HTTP $CODE，版本 $V，日志无致命标记）"
         { echo "RESULT=OK"; echo "VERSION=$V"; echo "HTTP=$CODE"; } >> "$OUT"
