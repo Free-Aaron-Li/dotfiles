@@ -33,7 +33,7 @@ HOLD_PKGS="$HOLD_PKGS @linxin666/dsh-client-ui-git-graph @linxin666/dsh-client-u
 ALLOW_PKGS="${DP_ALLOW:-}"
 # 正式实例启动日志（com.user.dsh-web 的 StandardOut）与致命标记
 DP_LOG="${DP_WEB_LOG:-/tmp/dsh-web.log}"
-FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: '
+FATAL_RE='plugin tree failed to load|not backed by a zod v4 schema|^Node\.js v|Error: dsh: |startup failed: [0-9]+ required plugins? did not activate'
 
 # ---- 宿主版本兼容闸门（2026-09-25 事故后新增）----
 # 事故：dsh-better-sidebar 0.21.1 把宿主下限只写在 peerDependencies（@deepseek-ai/dsh-* ^0.1.7-rc.1），
@@ -255,7 +255,8 @@ web_lines() { wc -l < "$DP_LOG" 2>/dev/null | tr -dc '0-9'; }
 # （staging 通过 ≠ 正式可用 —— 2026-09-23 事故：staging 判通过，正式启动被插件树毒死）
 gate_check() {   # $1 = 重启前的日志行数（只检查增量）
     local i code hit
-    for i in $(seq 1 12); do
+    # 2026-09-25：12×3s=36s 曾不足以覆盖 kickstart 后的端口交接（EADDRINUSE 重试风暴）→ 60s
+    for i in $(seq 1 20); do
         sleep 3
         code=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
         [[ "$code" =~ ^(200|302|401)$ ]] && break
