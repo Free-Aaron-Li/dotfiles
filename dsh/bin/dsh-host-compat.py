@@ -27,6 +27,26 @@ import urllib.request
 REGISTRY = "https://registry.npmjs.org/%s/%s"
 
 
+def local_manifest(pkg):
+    """注册表查不到（git/本地源安装，如 argo-dsh / aegis / dsh-at-file）时的回退：
+    读本机已装包自己的 package.json。2026-09-25 补：此前这类包一律 FETCH-FAIL → fail-open，
+    正是 dsh-at-file 翻车的盲区。"""
+    import os
+    roots = [os.environ.get("DSH_PROFILE_DIR"),
+             os.path.expanduser("~/.dsh/profiles/web"),
+             os.path.expanduser("~/.dsh/profiles")]
+    for r in roots:
+        if not r:
+            continue
+        f = os.path.join(r, "node_modules", pkg, "package.json")
+        if os.path.isfile(f):
+            try:
+                return json.load(open(f, encoding="utf-8"))
+            except Exception:
+                pass
+    return None
+
+
 def parse(v):
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.\-]+))?", str(v).strip().lstrip("v"))
     if not m:
@@ -123,9 +143,12 @@ def main():
             REGISTRY % (pkg.replace("/", "%2F"), ver),
             headers={"User-Agent": "dsh-host-compat-gate"})
         m = json.load(urllib.request.urlopen(req, timeout=15))
-    except Exception as e:           # 取不到元数据 → 不拦（fail-open）
-        print("FETCH-FAIL %s" % e)
-        return 0
+    except Exception as e:           # 注册表取不到 → 回退本机已装 manifest（git/本地源包）
+        m = local_manifest(pkg)
+        if m is None:
+            print("FETCH-FAIL %s" % e)
+            return 0                 # 两处都拿不到 → 仍 fail-open，但会在日志留痕
+        print("LOCAL-MANIFEST %s" % e)
 
     decls = []
     d = m.get("dsh") or {}
