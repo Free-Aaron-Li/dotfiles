@@ -1,0 +1,114 @@
+--- a/src/client/index.ts
++++ b/src/client/index.ts
+@@ -187,6 +187,17 @@
+     .finally(() => {
+       if (timer !== undefined) clearTimeout(timer)
+     })
++}
++
++/** 本地补丁(2026-09-26, 方案1+去重)：同一会话的全量历史请求合并，避免打开面板时双发。 */
++const inflightHistory = new Map<string, Promise<{ ok: boolean; items: HistoryHostItem[]; error?: string }>>()
++function loadFullHistory(sessionId: string): Promise<{ ok: boolean; items: HistoryHostItem[]; error?: string }> {
++  const key = String(sessionId)
++  const running = inflightHistory.get(key)
++  if (running !== undefined) return running
++  const req = fetchFullHistory(key).finally(() => { inflightHistory.delete(key) })
++  inflightHistory.set(key, req)
++  return req
+ }
+ 
+ /** ------------------------------------------------------------------ view */
+@@ -236,17 +247,18 @@
+ 
+   // Prefetch the full history on mount, so opening the panel renders instantly.
+   useEffect(() => {
+-    if (sessionId === undefined) return
++    // 本地补丁(2026-09-26)：仅在面板打开时预取，避免多工作区下所有 dock 挂载即并发拉全量历史。
++    if (sessionId === undefined || !open) return
+     let cancelled = false
+     if (!prefetchCache.has(String(sessionId))) {
+-      fetchFullHistory(String(sessionId)).then((res) => {
++      loadFullHistory(String(sessionId)).then((res) => {
+         if (cancelled) return
+         if (res.ok) applyHistory(res)
+         else if (hostState !== 'loaded') applyHistory(res)
+       })
+     }
+     return () => { cancelled = true }
+-  }, [sessionId, retryToken])
++  }, [sessionId, retryToken, open])
+ 
+   // On open, seed from the cache immediately; re-fetch only if stale/absent.
+   useEffect(() => {
+@@ -258,11 +270,11 @@
+     if (cached !== undefined) {
+       setHostItems(cached.items); setHostState('loaded')
+       if (Date.now() - cached.at < PREFETCH_TTL) return
+-      fetchFullHistory(sid).then((res) => { if (!cancelled) applyHistory(res) })
++      loadFullHistory(sid).then((res) => { if (!cancelled) applyHistory(res) })
+       return
+     }
+     setHostState('loading'); setHostError(null)
+-    fetchFullHistory(sid).then((res) => { if (!cancelled) applyHistory(res) })
++    loadFullHistory(sid).then((res) => { if (!cancelled) applyHistory(res) })
+     return () => { cancelled = true }
+   }, [open, sessionId, retryToken])
+ 
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -253,6 +253,17 @@
+ 				if (timer !== void 0) clearTimeout(timer);
+ 			});
+ 		}
++
++		/** 本地补丁(2026-09-26, 方案1+去重)：同一会话的全量历史请求合并，避免打开面板时双发。 */
++		const inflightHistory = new Map();
++		function loadFullHistory(sessionId) {
++			const key = String(sessionId);
++			const running = inflightHistory.get(key);
++			if (running !== void 0) return running;
++			const req = fetchFullHistory(key).finally(() => { inflightHistory.delete(key); });
++			inflightHistory.set(key, req);
++			return req;
++		}
+ 		/** ------------------------------------------------------------------ view */
+ 		/** The dock component: full-history listing + jump + copy. */
+ 		function HistoryDock(props) {
+@@ -296,9 +307,9 @@
+ 				setAutoLoadPages(0);
+ 			};
+ 			(0, react.useEffect)(() => {
+-				if (sessionId === void 0) return;
++				if (sessionId === void 0 || !open) return;
+ 				let cancelled = false;
+-				if (!prefetchCache.has(String(sessionId))) fetchFullHistory(String(sessionId)).then((res) => {
++				if (!prefetchCache.has(String(sessionId))) loadFullHistory(String(sessionId)).then((res) => {
+ 					if (cancelled) return;
+ 					if (res.ok) applyHistory(res);
+ 					else if (hostState !== "loaded") applyHistory(res);
+@@ -306,7 +317,7 @@
+ 				return () => {
+ 					cancelled = true;
+ 				};
+-			}, [sessionId, retryToken]);
++			}, [sessionId, retryToken, open]);
+ 			(0, react.useEffect)(() => {
+ 				if (!open) return;
+ 				let cancelled = false;
+@@ -318,14 +329,14 @@
+ 					setHostItems(cached.items);
+ 					setHostState("loaded");
+ 					if (Date.now() - cached.at < PREFETCH_TTL) return;
+-					fetchFullHistory(sid).then((res) => {
++					loadFullHistory(sid).then((res) => {
+ 						if (!cancelled) applyHistory(res);
+ 					});
+ 					return;
+ 				}
+ 				setHostState("loading");
+ 				setHostError(null);
+-				fetchFullHistory(sid).then((res) => {
++				loadFullHistory(sid).then((res) => {
+ 					if (!cancelled) applyHistory(res);
+ 				});
+ 				return () => {
