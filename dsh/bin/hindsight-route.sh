@@ -1,7 +1,10 @@
 #!/bin/bash
 # hindsight 日夜路由（用户 2026-09-18 决策 v2）
 #   白天（day）：主 = 游戏本 qwen3:8b 全功率，兜底本机 Mac qwen3-4b-16k
-#   夜间（night）：00:00–08:00 窗口内且「最近 30 分钟无会话活动」才降档
+#   夜间（night）：00:00–09:00 窗口内且「最近 30 分钟无会话活动」才降档
+#         ★ 2026-09-27 先生令：安静窗口 = 00:00–09:00（原 08:00 延到 09:00）；
+#           窗口内 = 风扇安静档（FanPolicy 接管 EC，先生认可的 29%/30–36% 占空比 ≈ 2340/2625 RPM）
+#           + GPU 限频 900MHz + 低并发；窗口外/先生游戏 = 风扇交还 EC/OEM「系统自动主导」。
 #         ★ 2026-09-26 先生令：night 档**仍然用游戏本**，只是「大幅降噪」——
 #           GPU 锁频 900MHz（实测 115W→54W、78℃→69℃）+ 并发压到最低（见该档 HINDSIGHT_API_*_MAX_CONCURRENT）。
 #           不再停游戏本 ollama（旧行为：切 Mac 算力 + 停游戏本），也不再降级到 Mac 主算力。
@@ -13,7 +16,9 @@ MODE="${1:-status}"
 GPU_CAPPED=""; [ -f "$HOME/.dsh/laptop-gpu-capped" ] && GPU_CAPPED=1
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
-IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
+IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER=300
+# 安静档当前 GPU 上限（MHz）：热-负载联动会在 900/780/660/560 之间调档（先生令：声音优先 ⇒ 过热降算力）
+GPU_CAP_FILE="$HOME/.dsh/laptop-gpu-cap-mhz"
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
 QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
@@ -27,6 +32,11 @@ QUIET_FORCE="$HOME/.dsh/laptop-quiet-force"
 #   必然误停游戏本，hindsight retain/reflect 只能落云端并计费。2026-09-19「只看先生的消息」
 #   保留为启动侧的兜底信号，但不再单独驱动停机。
 log(){ echo "[$(date '+%F %T')] [$MODE] $*" >> "$LOG"; }
+# ★ 变化提示（先生 2026-09-27 令：状态变化必须主动提示、不要静默）——统一走通知库。
+#   info/warn 只入事件流（不横幅、不出声）；需要先生立刻知道的才用 alert。
+nlog(){ local N="${NOTIFY_SH:-$HOME/.files/dsh/bin/lib/notify.sh}"; [ -x "$N" ] || return 0
+  local lvl="$1" ttl="$2" msg="$3"; shift 3
+  "$N" "$lvl" "$ttl" "$msg" --component hindsight-route "$@" >/dev/null 2>&1 || true; }
 ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
 in_window(){ local h; h=$((10#$(date +%H))); [ "$h" -ge "$WIN_START" ] && [ "$h" -lt "$WIN_END" ]; }
 # 先生消息空闲：从日志尾部倒着解 zstd 帧找 type=user/message，通常 1-5 帧即可命中。
@@ -129,22 +139,72 @@ laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/nul
 #   -pl（功耗墙）在本机不支持（"not supported in current scope"），锁频是唯一可用的硬件降噪手段。
 #   锁频是「粘性」的（重启/重启 ollama 都不会自己解除），所以每一条「回白天 / 玩游戏 / 停机」路径都必须调
 #   laptop_full_clocks；落标 ~/.dsh/laptop-gpu-capped 用于判断「当前可能被锁频」，避免每分钟白 ssh。
-laptop_quiet_clocks(){ ssh_l 'nvidia-smi -lgc 210,900' >/dev/null 2>&1 && : > "$HOME/.dsh/laptop-gpu-capped"; }
-laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1; rm -f "$HOME/.dsh/laptop-gpu-capped"; }
+laptop_quiet_clocks(){ local cap; cap=$(cat "$GPU_CAP_FILE" 2>/dev/null || echo 900)
+  case "$cap" in 900|780|660|560) ;; *) cap=900 ;; esac
+  ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 && { : > "$HOME/.dsh/laptop-gpu-capped"; echo "$cap" > "$GPU_CAP_FILE"; }
+  # ★ 2026-09-27 先生令（FanSlider 全程接管 + 合理用 FanBoost）：风扇也走我们的 headless FanPolicy
+  #   安静曲线（基于 FanSlider 自带 EC 代码编译）。脚本自带「任务未部署 ⇒ 记日志退出 3」保护，
+  #   所以在守护进程落地前调用完全无害；失败不阻断锁频。
+  "$HOME/.files/dsh/bin/laptop-fan.sh" quiet >/dev/null 2>&1 || true; }
+laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1
+  rm -f "$HOME/.dsh/laptop-gpu-capped" "$GPU_CAP_FILE" "$HOME/.dsh/.gpu-cap-streak"
+  # 解锁 GPU 的同时把风扇交还 EC/OEM 曲线（脚本内「无标记秒退」，热路径零 ssh）
+  "$HOME/.files/dsh/bin/laptop-fan.sh" auto >/dev/null 2>&1 || true; }
+# ★ 2026-09-27 先生令：风扇策略按安静窗口驱动（窗口内我们接管走安静曲线；窗口外/游戏时交还 EC 自动）。
+#   两个入口都幂等：quiet 已接管时只做一次 tasklist 检查；auto 无本地标记时零 ssh 秒退。
+fan_quiet_ensure(){ "$HOME/.files/dsh/bin/laptop-fan.sh" quiet >/dev/null 2>&1 || true; }
+fan_auto_ensure(){ "$HOME/.files/dsh/bin/laptop-fan.sh" auto >/dev/null 2>&1 || true; }
 # ★ 限频粘性看门狗（2026-09-27 实测发现）：官方控制中心/显卡驱动事件会**静默撤销** -lgc，
 #   标记文件仍在 ⇒ route.sh 以为已限频、实际 SM 跑在 2250MHz/93W/86℃（等于降噪失效）。
 #   仅在载态（util ≥ 30%）探测，避免静息时钟偏低导致误判；补锁幂等，代价 = 每分钟一次 ssh。
 laptop_clock_watchdog(){
   [ -f "$HOME/.dsh/laptop-gpu-capped" ] || return 0
   [ "${1:-0}" = "1" ] || return 0
-  local q sm util
-  q=$(ssh_l 'nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv,noheader,nounits' | tr -d ' \r')
-  sm=${q%%,*}; util=${q##*,}
+  local q sm util temp cap st stf="$HOME/.dsh/.gpu-cap-streak"
+  cap=$(cat "$GPU_CAP_FILE" 2>/dev/null || echo 900)
+  case "$cap" in 900|780|660|560) ;; *) cap=900 ;; esac
+  q=$(ssh_l 'nvidia-smi --query-gpu=clocks.sm,utilization.gpu,temperature.gpu --format=csv,noheader,nounits' | tr -d ' \r')
+  sm=${q%%,*}; rest=${q#*,}; util=${rest%%,*}; temp=${rest##*,}
   case "${sm:-x}" in ''|*[!0-9]*) return 0 ;; esac
   case "${util:-x}" in ''|*[!0-9]*) return 0 ;; esac
-  if [ "$util" -ge 30 ] && [ "$sm" -gt 1000 ]; then
-     ssh_l 'nvidia-smi -lgc 210,900' >/dev/null 2>&1 \
-        && log "限频看门狗：SM ${sm}MHz（util ${util}%）⇒ 外部已撤销锁频，补锁 900MHz"
+  case "${temp:-x}" in ''|*[!0-9]*) temp="" ;; esac
+  if [ "$util" -ge 30 ] && [ "$sm" -gt $((cap + 100)) ]; then
+     ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 \
+        && { log "限频看门狗：SM ${sm}MHz（util ${util}%）⇒ 外部已撤销锁频，补锁 ${cap}MHz"; \
+             nlog warn "GPU 限频被外部撤销 → 已补锁 ${cap}MHz" "实测 SM ${sm}MHz / util ${util}%（应 ≤${cap}MHz），已重新锁频降噪" --persona anna --cause "官方控制中心/显卡驱动事件会静默撤销 nvidia-smi -lgc" --advice "若频繁出现可考虑在 Windows 侧禁用相关服务（需先生确认）"; }
+  fi
+  # ★ 热-负载联动（先生 2026-09-27 令：「安静模式下硬件负载应该符合该风扇条件下的温度，过高应该调整算力负载」）
+  #   声音优先 ⇒ 安静档里温度高就**降算力**（GPU 上限 900→780→660→560MHz），而不是提速风扇；
+  #   转凉再逐级升回。连续 3 分钟同向才动一档，避免抖动。
+  [ -n "$temp" ] || return 0
+  st=$(cat "$stf" 2>/dev/null || echo 0); case "$st" in ''|*[!0-9-]*) st=0 ;; esac
+  if [ "$temp" -ge 76 ] && [ "$cap" != "560" ]; then
+     if [ "$st" -ge 2 ]; then
+        case "$cap" in 900) cap=780 ;; 780) cap=660 ;; *) cap=560 ;; esac
+        ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 \
+           && { echo "$cap" > "$GPU_CAP_FILE"; echo 0 > "$stf"; log "安静档过热（${temp}℃ ≥76℃ 连续 3 分钟）⇒ 降算力：GPU 上限 ${cap}MHz（不提风扇转速）"; \
+                nlog warn "安静档过热 → 已降算力（GPU 上限 ${cap}MHz）" "风扇固定在安静档，温度偏高时按先生令改降算力而非提速" --persona anna --points "实测 GPU ${temp}℃；上限 900→${cap}MHz" --cause "安静风扇条件下负载超出该转速能压住的温度" --advice "若仍偏热可再降档或减少 hindsight 并发"; }
+     else echo $((st + 1)) > "$stf"; fi
+  elif [ "$temp" -le 70 ] && [ "$cap" != "900" ]; then
+     if [ "$st" -le -4 ]; then
+        case "$cap" in 560) cap=660 ;; 660) cap=780 ;; *) cap=900 ;; esac
+        ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 \
+           && { echo "$cap" > "$GPU_CAP_FILE"; echo 0 > "$stf"; log "安静档转凉（${temp}℃ ≤70℃ 连续 5 分钟）⇒ 升算力：GPU 上限 ${cap}MHz"; }
+     else echo $((st - 1)) > "$stf"; fi
+  else echo 0 > "$stf"; fi
+  # ★ 风扇策略自愈（2026-09-27）：仍在安静档标记下但 FanPolicy 守护进程不在了 ⇒ 最多每 10 分钟重拉一次
+  if [ -f "$HOME/.dsh/laptop-fan-quiet" ]; then
+     local fnow flast; fnow=$(date +%s); flast=$(cat "$HOME/.dsh/.fan-policy-heal" 2>/dev/null || echo 0)
+     if [ $((fnow - flast)) -ge 600 ]; then
+        : > "$HOME/.dsh/.fan-policy-heal"
+        if ! "$HOME/.files/dsh/bin/laptop-fan.sh" status 2>/dev/null | grep -q 'FanPolicy.exe: 运行中'; then
+           "$HOME/.files/dsh/bin/laptop-fan.sh" quiet >/dev/null 2>&1 \
+              && { log "风扇策略自愈：守护进程不在 ⇒ 已重新请求安静曲线"; \
+                   nlog warn "风扇安静策略守护掉线 → 已自愈重拉" "FanPolicy 守护进程不在（安静曲线失效），已重新请求 quiet 曲线" --persona anna --cause "FanPolicy.exe 被结束或未随开机启动"; } \
+              || { log "风扇策略自愈失败：laptop-fan.sh quiet 未成功（详见 ~/.dsh/laptop-fan.log）"; \
+                   nlog alert "风扇安静策略自愈失败" "FanPolicy 守护不在且重拉失败 → 游戏本可能按默认曲线狂转（夜间噪音）" --persona anna --points "laptop-fan.sh quiet 返回非 0；详见 ~/.dsh/laptop-fan.log" --advice "检查任务部署：laptop-fan.sh status"; }
+        fi
+     fi
   fi
 }
 pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
@@ -159,13 +219,17 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
   [ $((now_ts - last_kick)) -ge 300 ] || return 0
   echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"; echo "$now_ts" > "$HOME/.dsh/.hindsight-last-kick"
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
-    && log "检测到连接池陈旧（$ts 的 ollama 空错误）→ 已清池重启 daemon"
+    && { log "检测到连接池陈旧（$ts 的 ollama 空错误）→ 已清池重启 daemon"; \
+         nlog info "已清 hindsight daemon 连接池" "检测到 $ts 的「Ollama connection error」空错误 → kickstart 清池" --persona anna --cause "本地 ollama 重启/掐空闲连接后 daemon 连接池陈旧"; }
 }
 apply_route(){
   local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
+  local prev; prev=$(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" 2>/dev/null | head -1 | cut -d= -f2)
   cp -p "$src" "$ENV" && chmod 600 "$ENV" || { log "❌ 写 env 失败"; return 1; }
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
-  log "已切 $1 路由：$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
+  local info; info="$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
+  log "已切 $1 路由：$info"
+  [ "$prev" = "$1" ] || nlog info "Hindsight 路由已切 $1 档" "$info（daemon 已重启清池）" --persona anna --cause "档位归一：${prev:-未知} → $1"
 }
 cool_down(){   # ★ 2026-09-26 先生令：night 档改用游戏本（不再停机），改为「GPU 限频降噪 + 低并发」
   laptop_nostart_clear   # night 档要游戏本在岗，别落「不要让显存守护拉起」的标
@@ -210,6 +274,14 @@ case "$MODE" in
            laptop_full_clocks; log "检测到先生游戏模式 → 已解除游戏本 GPU 限频（恢复满速）"
         fi
      fi
+     # ★ 2026-09-27 先生令（风扇转速归属）：安静窗口 ${WIN_START}-${WIN_END} 点内由我们的 FanPolicy 接管 EC
+     #   走安静曲线（先生认可的 ~29%/30–36% 占空比 ≈ 2340/2625 RPM）；窗口外 / 先生游戏时一律交还 EC，
+     #   扇随官方「系统自动主导」。两个入口幂等：无标记零 ssh，已接管只多一次 tasklist。
+     if [ "$up" = "1" ]; then
+        if [ "$gaming" = "1" ]; then fan_auto_ensure
+        elif in_window || [ -f "$QUIET_FORCE" ]; then fan_quiet_ensure
+        else fan_auto_ensure; fi
+     fi
      # ★ 2026-09-26 先生令（night 档仍用游戏本 + 大幅降噪）：窗口内一律 night 档（低并发 + GPU 限频 900MHz），
      #   窗口外一律 day 档（满功率）；先生的游戏旗标优先（游戏时既不降频、也不切档）。
      if [ "$gaming" = "0" ] && ! in_quiet; then
@@ -248,6 +320,7 @@ case "$MODE" in
            launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
            : > "$HOME/.dsh/hindsight-daemon-paused"
            log "游戏模式（先生桌面开关）→ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
+           nlog warn "游戏模式：已停 hindsight daemon" "桌面开关检测到游戏模式 → daemon 停用，记忆处理暂停（不会改走云端）" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在" --advice "退出游戏后自动恢复；也可手动跑 hindsight-route.sh watch"
         fi
         exit 0
      fi
@@ -258,6 +331,7 @@ case "$MODE" in
         launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.hindsight.daemon.plist" >/dev/null 2>&1
         rm -f "$HOME/.dsh/hindsight-daemon-paused"
         log "已恢复 hindsight daemon（安静时段 / 游戏模式结束 → 记忆处理回归本地）"
+        nlog info "已恢复 hindsight daemon" "安静时段/游戏模式结束 → 记忆处理回归本地算力" --persona anna
      fi
      if in_quiet; then
         # ★ 安静时段必须**停掉 daemon 本身**，否则记忆处理会整夜转到云端烧钱
