@@ -11,6 +11,11 @@
 #              → 立即停 hindsight daemon（记忆处理暂停，队列在 DB 不丢）
 #              → 写 ~/.dsh/hindsight-cloud-hardstop（route.sh 不再自动拉起，等人工确认）
 #      ★ 硬帽仅针对 hindsight；触发时**需要报出金额**（这是唯一允许报钱的场景）
+#   2026-09-26 先生令「一起改」（修 finance 云端回落误报）：
+#      a 探针改三次方：6s × 3（间隔 2s），全败才判不可达；且需连续 2 个周期才升级为点名
+#      b 文案以事实为准：只有 daemon 真出现 provider=deepseek 调用才说「回落云端」(finance)；
+#        否则只报「本地抖动 → 本机 Mac 兜底（非云端）」(kagemusha)
+#      c 探针确认失败即自动清 daemon 连接池（rate-limit 10 分钟）
 # 机制：launchd com.user.hindsight-cloud-notice 每 60 秒跑一次
 #   ~/.dsh/hindsight-cloud-notice.flag       始终写当前状态（会话每轮读取后如实报出）
 #   ~/.dsh/hindsight-cloud-notice.log        异常/云端用量留痕
@@ -37,10 +42,23 @@ STORM="${STORM:-150}"                         # 近 10 分钟云端调用次数�
 EP="${LAPTOP_ENDPOINT:-http://10.10.10.25:11434/api/version}"
 PS_EP="${EP%/api/version}/api/ps"
 TMP="$(mktemp)"; MSGF="$(mktemp)"; STATEF="$(mktemp)"; NOTE=0; LOCALOK=0
+# ★ a：探针三次方（单次 6s、最多 3 次、间隔 2s）+ 连续 EP_CONFIRM 个周期才认「不可用」
+EP_TIMEOUT="${EP_TIMEOUT:-6}"; EP_RETRY="${EP_RETRY:-3}"; EP_GAP="${EP_GAP:-2}"; EP_CONFIRM="${EP_CONFIRM:-2}"
+probe_local() {   # 同一轮内重试：任一次成功即视为可达
+  local i
+  for i in $(seq 1 "$EP_RETRY"); do
+    curl -s -m "$EP_TIMEOUT" -o /dev/null "$EP" 2>/dev/null && return 0
+    [ "$i" -lt "$EP_RETRY" ] && sleep "$EP_GAP"
+  done
+  return 1
+}
+STREAK_OLD=$(python3 -c 'import json,sys;v=json.load(open(sys.argv[1])).get("probe_fail_streak",0);print(int(v or 0))' "$STATE" 2>/dev/null || echo 0)
+STREAK_OLD=$(printf '%s' "${STREAK_OLD:-0}" | head -1 | tr -dc '0-9'); STREAK_OLD=${STREAK_OLD:-0}
+STREAK=0; FAIL_CONFIRMED=0
 
 # ① 本地算力（游戏本）：可达？有模型驻留（驻留 = 真的在算）？
-if curl -s -m 4 -o /dev/null "$EP" 2>/dev/null; then
-  LOCALOK=1
+if probe_local; then
+  LOCALOK=1; STREAK=0
   PSOUT=$(curl -s -m 4 "$PS_EP" 2>/dev/null)
   if printf '%s' "$PSOUT" | grep -q '"name"'; then
     MODEL=$(printf '%s' "$PSOUT" | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4)
@@ -52,16 +70,21 @@ else
   # grep -c 无匹配时返回 1，`|| echo 0` 会再加一行 → 先 tr 兜住
   N=$(grep -a "LLM member 0 (ollama/qwen3:8b) failed" "$DLOG" 2>/dev/null | tail -80 | grep -ac "$(date -v-10M '+%Y-%m-%d %H:%M' | cut -c1-13)" || true)
   N=$(printf '%s' "${N:-0}" | head -1 | tr -dc '0-9'); N=${N:-0}
-  echo "本地算力：❌ 未运行（游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）" >> "$TMP"
-  echo "🚨 本地不可用 → 记忆处理正在回落云端（非计划云端，会计入硬帽 ¥${CAP_UNPLANNED}）" >> "$TMP"
-  NOTE=1
+  STREAK=$((STREAK_OLD + 1))
+  if [ "$STREAK" -ge "$EP_CONFIRM" ]; then
+    FAIL_CONFIRMED=1; NOTE=1
+    echo "本地算力：❌ 未运行（连续 ${STREAK} 个周期探针失败 ≥ ${EP_CONFIRM}；游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）" >> "$TMP"
+    echo "🚨 本地不可用 → daemon 正在本机重试；降级优先走本机 Mac 兜底（非云端）。只有 daemon 真出现 deepseek 调用才算云端（见下方云端账目）" >> "$TMP"
+  else
+    echo "本地算力：🟡 探针失败第 ${STREAK}/${EP_CONFIRM} 周期（疑似瞬时抖动，未确认不可用；游戏本 $EP；近10分钟同类失败约 ${N} 次）" >> "$TMP"
+  fi
 fi
 # 安静时段 / 游戏模式：已知情的有计划云端窗口
-[ -f "$HOME/.dsh/laptop-quiet-until" ] && echo "🌙 安静时段标记：$(head -1 "$HOME/.dsh/laptop-quiet-until" 2>/dev/null | tr -d '\r')（窗口内记忆处理走云端，已知情）" >> "$TMP"
-[ -f "$HOME/.dsh/laptop-game-pause.flag" ] && echo "🎮 游戏模式暂停标记：$(head -1 "$HOME/.dsh/laptop-game-pause.flag" 2>/dev/null | tr -d '\r')（窗口内记忆处理走云端，已知情）" >> "$TMP"
+[ -f "$HOME/.dsh/laptop-quiet-until" ] && echo "🌙 安静时段标记：$(head -1 "$HOME/.dsh/laptop-quiet-until" 2>/dev/null | tr -d '\r')（route.sh 会停 daemon：记忆处理暂停，非云端，已知情）" >> "$TMP"
+[ -f "$HOME/.dsh/laptop-game-pause.flag" ] && echo "🎮 游戏模式暂停标记：$(head -1 "$HOME/.dsh/laptop-game-pause.flag" 2>/dev/null | tr -d '\r')（route.sh 降级走本机 Mac qwen3-4b-16k，非云端，已知情）" >> "$TMP"
 
 # ② 云端账目：近 10 分钟用量 / 非计划回落 episode / 计划内当日累计 / 硬帽判定
-LOCALOK="$LOCALOK" python3 - "$MSGF" "$STATEF" "$STATE" "$SPENDLOG" "$API" "$CAP_UNPLANNED" "$CAP_SINGLE" "$CAP_PLANNED_DAILY" "$STORM" <<'PY'
+LOCALOK="$LOCALOK" FAIL_CONFIRMED="$FAIL_CONFIRMED" PROBE_STREAK="${STREAK:-0}" python3 - "$MSGF" "$STATEF" "$STATE" "$SPENDLOG" "$API" "$CAP_UNPLANNED" "$CAP_SINGLE" "$CAP_PLANNED_DAILY" "$STORM" <<'PY'
 import json,urllib.request,urllib.parse,datetime,sys,os
 MSGF,STATEF,STATE,SPENDLOG,API=sys.argv[1:6]
 CAP_U,CAP_S,CAP_P,STORM=float(sys.argv[6]),float(sys.argv[7]),float(sys.argv[8]),int(sys.argv[9])
@@ -75,13 +98,16 @@ def load(p):
     except Exception: return {}
 state=load(STATE)
 localok=os.environ.get("LOCALOK","0")=="1"
+failconf=os.environ.get("FAIL_CONFIRMED","0")=="1"   # ★ a：连续 ≥EP_CONFIRM 周期才认「本地不可用」
+streak=int(os.environ.get("PROBE_STREAK","0") or 0)
+local_eff=localok or not failconf                    # 未确认的瞬时抖动不算本地不可用（不开回落窗口）
 
 # ── 回落窗口：本地不可用即开始，恢复即结束（窗口内任何云端调用都算非计划）
 fb=state.get("fallback_since"); fb_new=False
-if not localok and not fb:
+if not local_eff and not fb:
     fb=now.isoformat(); state["fallback_since"]=fb; fb_new=True
     open(SPENDLOG,"a").write("[%s] 🚨 本地算力不可用 → 开始云端回落窗口（非计划）\n"%now.strftime("%F %T"))
-if localok and fb:
+if local_eff and fb:
     state.setdefault("fallback_windows",[]).append({"start":fb,"end":now.isoformat()})
     state["fallback_windows"]=state["fallback_windows"][-20:]
     state.pop("fallback_since",None); fb=None
@@ -168,7 +194,9 @@ if CAP_P>0 and pday>=CAP_P: hard.append("计划内云端当日 ≈¥%.2f ≥ ¥%
 # retain 回落 = daemon HTTP 连接池陈旧的典型症状（技能 §连接池陈旧）→ 自动清池（10 分钟最多一次）
 try: last_fix=datetime.datetime.fromisoformat(state.get("last_pool_fix",""))
 except Exception: last_fix=None
-poolfix=bool(localok and new_unp>0 and not hard and (last_fix is None or (now-last_fix).total_seconds()>600))
+# ★ c：探针确认失败（或 retain 出现新云端调用）→ 请求清 daemon 连接池（10 分钟最多一次）
+poolfix=bool(not hard and (last_fix is None or (now-last_fix).total_seconds()>600)
+             and (failconf or (localok and new_unp>0)))
 if poolfix: state["last_pool_fix"]=now.isoformat()
 
 msg=[]
@@ -182,16 +210,18 @@ if pday>0:
 if not recent and ucount==0 and pday==0:
     msg.append("（接口当前无云端调用记录）")
 if poolfix:
-    msg.append("🔧 retain 回落云端（daemon 连接池陈旧的典型症状）→ 已请求清池 kickstart daemon")
+    msg.append("🔧 本地连接抖动/retain 回落（daemon 连接池陈旧的典型症状）→ 已请求清池 kickstart daemon")
 if hard:
     msg.append("🔴 触发云端硬帽：" + "；".join(hard) + " → 立即停 daemon（需人工确认后恢复）")
 open(MSGF,"w").write("\n".join(msg))
 state["last_run"]=now.isoformat(); state["last_local_ok"]=localok
+state["probe_fail_streak"]=streak; state["probe_fail_confirmed"]=failconf
 json.dump(state,open(STATE,"w"),ensure_ascii=False,indent=1)
 json.dump({"hard":bool(hard),"hard_reason":"；".join(hard),"recent10":len(recent),"poolfix":poolfix,
            "ucost":round(ucost,4),"ucalls":ucount,"pday":round(pday,4),"pday_calls":pdayn,
            "single_max":round(newmax,4),"episode_start":ep.get("start","")[:16],
-           "scopes":ep.get("scopes",[]),"fb_new":fb_new},open(STATEF,"w"),ensure_ascii=False)
+           "scopes":ep.get("scopes",[]),"fb_new":fb_new,"failconf":failconf,
+           "probe_streak":streak},open(STATEF,"w"),ensure_ascii=False)
 PY
 if [ -s "$MSGF" ]; then { cat "$MSGF"; echo; } >> "$TMP"; NOTE=1; fi
 
@@ -201,7 +231,13 @@ PLANNED_WINDOW=0
 [ -f "$HOME/.dsh/laptop-game-pause.flag" ] && PLANNED_WINDOW=1
 FBNEW=$(python3 -c 'import json,sys;print(1 if json.load(open(sys.argv[1])).get("fb_new") else 0)' "$STATEF" 2>/dev/null || echo 0)
 if [ "$FBNEW" = "1" ] && [ "$PLANNED_WINDOW" = "0" ]; then
-  "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端回落" "游戏本不可达 → Hindsight 正在回落云端（非计划云端，计入 ¥5 硬帽）" --component cloud-notice --points "本地算力（游戏本 ollama）不可达；已回落云端（非计划）；计入 ¥5 硬帽" --cause "远端 http://10.10.10.25:11434 无响应，本地算力不可用" --advice "尽快让游戏本恢复本地算力；回落期间每 60s 点名一次" >/dev/null 2>&1
+  # ★ b：先核实 daemon 是否真有云端调用，再决定说「云端」还是「本地兜底」
+  CF_UNP=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(1 if (d.get("ucalls",0) or d.get("recent10",0)) else 0)' "$STATEF" 2>/dev/null || echo 0)
+  if [ "$CF_UNP" = "1" ]; then
+    "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端回落（已核实云端调用）" "游戏本不可达 → daemon 已真产生云端（DeepSeek）调用（非计划，计入 ¥5 硬帽）" --component cloud-notice --persona finance --points "游戏本 ollama 连续 ${EP_CONFIRM} 周期不可达；daemon 已出现 provider=deepseek 新调用；计入 ¥5 硬帽" --cause "远端 $EP 连续 ${EP_CONFIRM} 周期无响应，且 daemon llm-requests 出现 provider=deepseek 新调用" --advice "尽快让游戏本恢复本地算力；回落期间每 60s 点名一次" >/dev/null 2>&1
+  else
+    "$HOME/.files/dsh/bin/lib/notify.sh" alert "本地算力抖动（非云端）" "游戏本算力不可达 → daemon 正在本机重试（Mac qwen3-4b-16k 兜底，非云端）" --component cloud-notice --persona kagemusha --points "游戏本 ollama 连续 ${EP_CONFIRM} 周期探针失败；未发现任何云端调用；记忆处理走本机兜底" --cause "远端 $EP 连续 ${EP_CONFIRM} 周期无响应（多为本地 ollama 掐空闲连接/连接池陈旧）" --advice "已自动请求清池；若持续不可用再查游戏本 ollama 与显存守护" >/dev/null 2>&1
+  fi
 fi
 
 # ③ 硬帽 → 停 daemon（route.sh 见 hardstop 标记不再自动拉起）
@@ -260,7 +296,7 @@ fi
 POOLFIX=$(python3 -c 'import json,sys;print(1 if json.load(open(sys.argv[1])).get("poolfix") else 0)' "$STATEF" 2>/dev/null || echo 0)
 if [ "$POOLFIX" = "1" ]; then
   if launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1; then
-    echo "🔧 已清 hindsight daemon 连接池（kickstart -k）：因检测到 retain 回落云端" >> "$TMP"
+    echo "🔧 已清 hindsight daemon 连接池（kickstart -k）：因探针确认失败/retain 出现新云端调用（连接池陈旧典型症状）" >> "$TMP"
   else
     echo "🔧 清池未成功 → 建议手动：launchctl kickstart -k gui/$(id -u)/com.user.hindsight.daemon" >> "$TMP"
   fi
