@@ -74,18 +74,58 @@ hindsight_busy(){
   if printf '%s' "$pb" | grep -qE 'claimable=[1-9]|assigned=[1-9]'; then echo 1; else echo 0; fi
 }
 is_night_route(){ grep -q '^HINDSIGHT_API_LLM_MODEL=qwen3-4b-16k' "$ENV"; }
+# ★ 2026-09-26 先生令：游戏本显存不够/在玩游戏时，记忆处理**降级到本机 Mac 算力**，
+#   不再落云端（旧行为是 log「走云端」→ 直接烧钱）。判据 = 游戏本显存水位 + 游戏旗标。
+VRAM_FREE_LIMIT=1500   # MiB：超过视为游戏/其它程序占用显存
+laptop_vram_used(){
+  ssh_l 'nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits' | tr -d '\r' | head -1 | tr -dc '0-9'
+}
+mac_local_ready(){
+  curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version && return 0
+  launchctl kickstart -k "gui/$(id -u)/com.user.ollama.serve" >/dev/null 2>&1
+  local i
+  for i in 1 2 3 4 5; do
+    sleep 2
+    curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version && { log "已就绪本机 Mac ollama（本机算力档）"; return 0; }
+  done
+  log "⚠️ 本机 Mac ollama 不可用（降级失败）"
+  return 1
+}
+route_switch_ok(){   # 路由切换防抖 300s，避免游戏开关导致 daemon 反复 kickstart
+  local now_ts last
+  now_ts=$(date +%s); last=$(cat "$HOME/.dsh/.hindsight-last-route" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  if [ $((now_ts - last)) -lt 300 ]; then log "档位切换防抖中（<300s）→ 跳过"; return 1; fi
+  echo "$now_ts" > "$HOME/.dsh/.hindsight-last-route"; return 0
+}
+fallback_to_local(){   # 降级：切夜间档（本机 qwen3-4b-16k，全本地算力）
+  is_night_route && { log "已在本机算力档，跳过切换"; return 0; }
+  mac_local_ready || return 1
+  route_switch_ok || return 0
+  apply_route night
+}
+promote_to_day(){      # 恢复：游戏本空闲后切回白天档（游戏本 qwen3:8b）
+  is_night_route || return 0
+  route_switch_ok || return 0
+  apply_route day
+}
+laptop_nostart_set(){   # ★ 2026-09-26：Mac 判定「现在不要游戏本」时落标，
+  ssh_l 'echo quiet > C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }  # 让游戏本侧显存守护不要自动拉起
+laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }
 apply_route(){
   local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
   cp -p "$src" "$ENV" && chmod 600 "$ENV" || { log "❌ 写 env 失败"; return 1; }
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
   log "已切 $1 路由：$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
 }
-cool_down(){ apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
+cool_down(){ laptop_nostart_set; apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
 wake_up(){
+  laptop_nostart_clear
   apply_route day
   if in_quiet; then log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 跳过游戏本启动（不打扰先生）"; return 0; fi
   local i
   for i in 1 2 3; do
+    laptop_nostart_clear
     if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then log "已触发游戏本启动任务（第 ${i} 次尝试）"; return 0; fi
     log "⚠️ 游戏本启动触发失败（第 ${i}/3 次），15s 后重试"; sleep 15
   done
@@ -118,7 +158,7 @@ case "$MODE" in
         exit 0
      fi
      # 安静时段：到点自动解除；窗口内一律不拉起，在跑则停机
-     if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; fi
+     if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; laptop_nostart_clear; fi
      if [ -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
         launchctl enable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
         launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.hindsight.daemon.plist" >/dev/null 2>&1
@@ -134,6 +174,7 @@ case "$MODE" in
            : > "$HOME/.dsh/hindsight-daemon-paused"
            log "安静时段 → 已停 hindsight daemon（避免整夜云端处理），窗口结束自动恢复"
         fi
+        laptop_nostart_set   # 安静时段不让游戏本显存守护把 ollama 又拉起来
         if [ "$up" = "1" ]; then
            ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 \
              && log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 已请求游戏本停机（先生休息）"
@@ -150,11 +191,21 @@ case "$MODE" in
         case "$(ssh_l 'if exist C:\Users\test_\ollama-pause.flag (echo PAUSED)')" in
           *PAUSED*)
              echo "paused (detected $(date '+%F %T'))" > "$HOME/.dsh/laptop-game-pause.flag"
-             log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；记忆处理走云端"
+             log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；降级走本机 Mac 算力（不落云端）"
+             fallback_to_local
              exit 0 ;;
         esac
+        # ★ 2026-09-26 先生令：玩游戏/显存被占时绝不抢显存拉起游戏本，改走本机 Mac 算力
+        vram=$(laptop_vram_used)
+        if [ -n "$vram" ] && [ "$vram" -gt "$VRAM_FREE_LIMIT" ] 2>/dev/null; then
+           log "游戏本显存被占用（${vram}MiB > ${VRAM_FREE_LIMIT}MiB，游戏在跑）→ 不拉起，降级走本机 Mac 算力"
+           fallback_to_local
+           exit 0
+        fi
+        laptop_nostart_clear
         if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then
-           log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}）→ 已请求游戏本启动"
+           log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}，显存 ${vram:-?}MiB）→ 已请求游戏本启动"
+           promote_to_day
            # ★ 远端 ollama 一旦被停/重启，daemon 的 HTTP 连接池就会陈旧（表现为空错误
            #   "Ollama connection error after 2 attempts:" → retain 掉云端）。拉起游戏本后清一次池。
            #   2026-09-23 经先生定夺加入；背景见技能 §连接池陈旧。
@@ -196,7 +247,7 @@ case "$MODE" in
            log "空闲 ≥${STOP_AFTER}s，但守护进程 worker 仍占用 ${busy_slots} 个槽位（任务在跑）→ 暂不停机"
            exit 0
         fi
-        ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
+        laptop_nostart_set; ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;

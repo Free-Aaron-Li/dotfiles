@@ -15,7 +15,7 @@ DSH = os.path.join(HOME, ".dsh")
 LEDGER = os.path.join(DSH, "storages/cost-meter/ledger.json")
 STATE = os.path.join(DSH, "hindsight-token-cap-guard-state.json")
 BREACH = os.path.join(DSH, "hindsight-token-cap-breach.json")
-LOG = os.path.join(DSH, "hindsight-token-cap-guard.log")
+LOG = os.path.join(DSH, "logs", "hindsight-token-cap-guard.log")   # §4 约定：日志一律放 ~/.dsh/logs/
 HARD = os.path.join(DSH, "hindsight-cloud-hardstop")
 PAUSE = os.path.join(DSH, "ALL-SESSIONS-PAUSED")
 AUDIT = os.path.join(HOME, "env/dsh/scripts/security/audit-log.py")
@@ -23,6 +23,7 @@ API = "http://127.0.0.1:9077/v1/default/banks"
 TZ = datetime.timezone(datetime.timedelta(hours=8))
 CAP = 1.5
 MIN_HARNESS = 0.10
+RESUME_DELTA = 0.50   # 同日已执行过暂停链后，云端消耗再增超此额度才二次执行（防漏放）
 PIN, PCACHE, POUT = 2.0, 0.5, 8.0
 BANKS = ["coding-agent::harness", "coding-agent::life", "coding-agent::learning",
          "coding-agent::web", "coding-agent::ecas"]
@@ -178,13 +179,23 @@ def main():
         state["ratio"] = round(ratio, 3)
         if ratio > CAP:
             first = state.get("breached_date") != today
+            try:
+                prev = float(state.get("breached_hind"))
+            except (TypeError, ValueError):
+                prev = None
+            resumed = prev is not None and (hind - prev) > RESUME_DELTA
             state["breached_date"] = today
             state["verdict"] = "breach"
-            log("越界：hindsight %.4f vs harness %.4f = %.2fx > %.1fx%s"
-                % (hind, harness, ratio, CAP, "（首次→执行暂停链）" if first else "（幂等跳过）"))
-            if first:
+            if first or resumed:
+                state["breached_hind"] = round(hind, 4)
+                log("越界：hindsight %.4f vs harness %.4f = %.2fx > %.1fx（%s→执行暂停链）"
+                    % (hind, harness, ratio, CAP,
+                       "首次" if first else "停用后云端消耗又增 ¥%.2f" % (hind - (prev or 0))))
                 wrote = hard_stop("hindsight/harness = %.2fx > %.2f 倍上限" % (ratio, CAP), harness, hind, ratio)
                 log("已执行：hardstop=%s、disable+bootout、ALL-SESSIONS-PAUSED、通知、留痕" % ("新写" if wrote else "已存在"))
+            else:
+                log("越界：hindsight %.4f vs harness %.4f = %.2fx > %.1fx（幂等跳过：自上次执行以来云端消耗未再增长，不重复停机）"
+                    % (hind, harness, ratio, CAP))
         else:
             state["verdict"] = "ok"
             log("合规：hindsight %.4f vs harness %.4f = %.2fx <= %.1fx" % (hind, harness, ratio, CAP))

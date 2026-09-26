@@ -14,8 +14,8 @@
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/ollama-serve.log</string>
+    <string>/Users/lijc/.dsh/logs/ollama-serve.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/ollama-serve.log</string>
+    <string>/Users/lijc/.dsh/logs/ollama-serve.log</string>
 </dict>
 </plist>
