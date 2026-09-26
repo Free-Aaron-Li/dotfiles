@@ -27,6 +27,7 @@ echo "装配树(before): $(wc -l < "$SNAP/assembly-before.txt" 2>/dev/null | tr 
 if ! npm install -g "@deepseek-ai/dsh@$NEW" --cache "$CACHE" >> "$LOG" 2>&1; then
     log "❌ npm 安装失败 → 保持旧版不动"
     echo "RESULT=INSTALL-FAIL" >> "$OUT"; echo "VERSION=$(ver)" >> "$OUT"
+    bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "DSH 本体升级安装失败" "$OLD → $NEW 的 npm 安装失败，保持旧版不动" --component dsh-core --persona kagemusha --advice "查看 /tmp/dsh-core-upgrade.log" >/dev/null 2>&1 || true
 else
     V=$(ver); log "已安装: $V"
     launchctl kickstart -k "gui/$(id -u)/$LABEL"
@@ -40,6 +41,7 @@ else
     if [[ "$CODE" =~ ^(200|302|401)$ && -z "$HIT" && "$V" == "$NEW" ]]; then
         log "✅ 门禁通过（HTTP $CODE，版本 $V，日志无致命标记）"
         { echo "RESULT=OK"; echo "VERSION=$V"; echo "HTTP=$CODE"; } >> "$OUT"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "DSH 本体升级成功" "$OLD → $V（HTTP $CODE，快照 $SNAP）" --component dsh-core --persona anna >/dev/null 2>&1 || true
     else
         log "❌ 门禁失败（HTTP=$CODE，版本=$V）→ 回滚 $OLD"
         [[ -n "$HIT" ]] && printf '%s\n' "$HIT" | cut -c1-180 | tee -a "$LOG"
@@ -49,6 +51,7 @@ else
         C2=$(curl -s -m 5 -o /dev/null -w "%{http_code}" http://127.0.0.1:3080 2>/dev/null)
         log "回滚完成：HTTP=$C2 版本=$(ver)"
         { echo "RESULT=ROLLED-BACK"; echo "VERSION=$(ver)"; echo "HTTP_AFTER=$C2"; } >> "$OUT"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "DSH 本体升级失败，已回滚" "门禁未过（HTTP=$CODE）→ 已回滚到 $OLD（快照 $SNAP）" --component dsh-core --persona kagemusha --cause "升级后健康门禁失败" --advice "查看 /tmp/dsh-core-upgrade.log" >/dev/null 2>&1 || true
     fi
 fi
 

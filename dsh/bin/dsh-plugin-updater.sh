@@ -291,10 +291,18 @@ if [[ "$DETECT_N" -ne 0 ]]; then
     report_append "## 检查结果"
     report_append "- ✅ 全部 npm 插件已是最新，无需更新"
     report_append ""
+    bash "$HOME/.files/dsh/bin/lib/notify.sh" info "插件检查完成：全部最新" "npm 插件无需更新（每日 03:00 检测）" --component plugin-updater --persona anna >/dev/null 2>&1 || true
     exit 0
 fi
 if [[ "$MODE" == "--check" ]]; then
     report_append "## 检查结果（仅检测，未更新）"
+    # 2026-09-27 变化必提示（AGENTS.md §4）：把「有新版本」播报出去
+    PEND_N=$(grep -c . /tmp/dsh-pending.txt 2>/dev/null || true); PEND_N=${PEND_N:-0}
+    if [[ "$PEND_N" -gt 0 ]]; then
+        while IFS=$'\t' read -r _p _o _n; do [[ -n "$_p" ]] && report_append "- $_p: $_o → $_n"; done < /tmp/dsh-pending.txt
+        _LIST=$(awk -F'\t' '{printf "%s %s→%s；", $1,$2,$3}' /tmp/dsh-pending.txt 2>/dev/null | head -c 260)
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "插件有 ${PEND_N} 个新版本可更新" "$_LIST" --component plugin-updater --persona anna --cause "每日 03:00 检测：本地版本落后于 npm registry" --advice "确认后跑 dp-update 应用（未点名默认不自动更新）" >/dev/null 2>&1 || true
+    fi
     report_append ""
     exit 0
 fi
@@ -396,6 +404,7 @@ if [[ -n "$(ls "$SNAP" 2>/dev/null)" ]]; then
         report_append "## 结果：✅ dsh web 健康（HTTP 正常，启动日志无致命标记）"
     else
         report_append "## 结果：❌ 健康门禁失败，已自动回滚到 $SNAP"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "插件更新后健康门禁失败，已回滚" "快照 $SNAP；dsh web 启动异常 → 已恢复到更新前状态" --component plugin-updater --persona kagemusha --cause "启动日志命中 FATAL_RE 或 HTTP 探测失败" --advice "查看 $REPORT 与 /tmp/dsh-web.log" >/dev/null 2>&1 || true
         rollback
     fi
     report_append ""

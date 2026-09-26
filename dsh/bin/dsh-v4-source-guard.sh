@@ -48,4 +48,13 @@ if [[ ${#hits[@]} -eq 0 ]]; then
 fi
 echo "BAD ${#hits[@]} 处裸 plugin 源构造 → 重跑补丁：python3 $PATCH --apply --profile all"
 printf '     %s\n' "${hits[@]}" | head -12
+NOTIFY_SH="${NOTIFY_SH:-$HOME/.files/dsh/bin/lib/notify.sh}"
+if [ -x "$NOTIFY_SH" ]; then
+  "$NOTIFY_SH" alert "v4 源补丁被插件升级覆盖" "插件侧又出现裸 kind:'plugin' 构造（${#hits[@]} 处）→ 新会话写 v4 会整轮失败" \
+    --component v4-source-guard --persona kagemusha \
+    --points "$(printf '%s；' "${hits[@]}" | head -c 280)" \
+    --cause "插件升级重写了本地补丁的构造点（memsearch / hindsight / upstream-radar 等）" \
+    --advice "python3 $PATCH --apply --profile all，然后重启 DSH" \
+    --detail "守卫 ~/.files/dsh/bin/dsh-v4-source-guard.sh" >/dev/null 2>&1
+fi
 exit 1

@@ -56,6 +56,7 @@ PYX
         mkdir -p "$HOME/.npm-upgrade-cache"
         if npm install -g "@deepseek-ai/dsh@$REMOTE" --cache "$HOME/.npm-upgrade-cache" >> "$LOG" 2>&1; then
             log "升级成功 -> $REMOTE"
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "DSH 本体已自动升级" "${CURRENT} → ${REMOTE}（tag=$TAG）；本次启动即使用新版本" --component dsh-core --persona anna --cause "launchd 启动前检测到远端更新（semver 只升不降）" --advice "如需回退：npm install -g @deepseek-ai/dsh@${CURRENT}" >/dev/null 2>&1 || true
             local PATCH="/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/client.js"
             # 只在目标串确实存在时重打（2026-09-25：上游已移除该串，旧逻辑必然误报 WARN）
             if [[ -f "$PATCH" ]] && grep -q 'transport?\.createApiClient()' "$PATCH" 2>/dev/null && ! grep -q 'createApiClient?\.()' "$PATCH" 2>/dev/null; then

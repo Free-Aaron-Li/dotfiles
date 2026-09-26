@@ -103,8 +103,25 @@ if [[ "$UPTIME_DAYS" -ge 10 ]] || { [[ -n "$WS_CPU" ]] && [[ "$WS_CPU" -ge 30 ]]
     RESTART_HINT="⚠️ 建议重启：已运行 ${UPTIME_DAYS} 天"
     [[ -n "$WS_CPU" && "$WS_CPU" -ge 30 ]] && RESTART_HINT="${RESTART_HINT}，WindowServer ${WS_CPU}% CPU（桌面合成负担）"
     echo "- ${RESTART_HINT} → 找合适时机重启 Mac（launchd 服务会自动恢复）" >> "$ROUTINE"
+    _RMSG="已运行 ${UPTIME_DAYS} 天"
+    [[ -n "$WS_CPU" && "$WS_CPU" -ge 30 ]] && _RMSG="${_RMSG}，WindowServer ${WS_CPU}% CPU（桌面合成负担）"
+    bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "建议重启 Mac" "${_RMSG}；launchd 服务会自动恢复" --component daily-routine --persona anna --cause "uptime ≥10 天或 WindowServer CPU ≥30%" --advice "找合适时机重启（重启前告知安娜即可）" >/dev/null 2>&1 || true
 else
     echo "- ✅ 系统运行健康：uptime ${UPTIME_DAYS} 天，WindowServer ${WS_CPU:-?}% CPU" >> "$ROUTINE"
+fi
+
+# 💾 磁盘余量检查（2026-09-27 加：偏满时提示）
+DISK_PCT=$(df -h / 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}')
+if [[ "$DISK_PCT" =~ ^[0-9]+$ ]]; then
+    if [[ "$DISK_PCT" -ge 90 ]]; then
+        echo "- 🚨 根分区已用 ${DISK_PCT}% → 立即清理" >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "磁盘将满：根分区 ${DISK_PCT}%" "立即清理 ~/.dsh（日志/会话/缓存）与 ~/Library 缓存" --component daily-routine --persona kagemusha --cause "根分区可用空间不足" --advice "先跑 log-maintain，再清理旧会话与缓存" >/dev/null 2>&1 || true
+    elif [[ "$DISK_PCT" -ge 85 ]]; then
+        echo "- ⚠️ 根分区已用 ${DISK_PCT}% → 留意清理" >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "磁盘余量偏低：根分区 ${DISK_PCT}%" "建议清理日志/旧会话/缓存" --component daily-routine --persona anna >/dev/null 2>&1 || true
+    else
+        echo "- ✅ 磁盘余量正常：根分区已用 ${DISK_PCT}%" >> "$ROUTINE"
+    fi
 fi
 
 # 🔐 密钥轮换到期检查（2026-09-10 加：60 天周期，状态见 security-rotation.json）
@@ -127,6 +144,20 @@ try:
 except Exception as e:
     print(f"- ⚠️ 密钥轮换状态读取失败：{e}")
 PYEOF
+fi
+# 2026-09-27 变化必提示：密钥轮换临近/逾期播报
+if [[ -f "$ROT_STATE" ]]; then
+    _ROT_LEFT=$(python3 -c 'import json,sys
+from datetime import date
+d=json.load(open(sys.argv[1]))
+print((date.fromisoformat(d["next_due"])-date.today()).days)' "$ROT_STATE" 2>/dev/null)
+    if [[ "$_ROT_LEFT" =~ ^-?[0-9]+$ ]]; then
+        if [[ "$_ROT_LEFT" -le 14 ]]; then
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "密钥轮换截止临近" "还剩 ${_ROT_LEFT} 天（状态文件 $ROT_STATE）" --component daily-routine --persona kagemusha --cause "60 天轮换周期即将到期" --advice "跑 rotate-credential.py list 逐项轮换" >/dev/null 2>&1 || true
+        elif [[ "$_ROT_LEFT" -le 30 ]]; then
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "密钥轮换：还剩 ${_ROT_LEFT} 天" "提前安排轮换（状态文件 $ROT_STATE）" --component daily-routine --persona kagemusha --advice "在到期前完成轮换" >/dev/null 2>&1 || true
+        fi
+    fi
 fi
 
 echo "" >> "$ROUTINE"
