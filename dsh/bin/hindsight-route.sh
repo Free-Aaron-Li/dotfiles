@@ -104,6 +104,19 @@ case "$MODE" in
      uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
+     # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
+     #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
+     #   watch 绝不自动恢复（否则 60s 内就会重新烧钱）
+     if [ -f "$HOME/.dsh/hindsight-cloud-hardstop" ]; then
+        if launchctl print "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1; then
+           launchctl bootout "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+        fi
+        if [ ! -f "$HOME/.dsh/hindsight-cloud-hardstop.logged" ]; then
+           log "云端硬停生效中（$(head -3 "$HOME/.dsh/hindsight-cloud-hardstop" 2>/dev/null | tr '\n' ' ' | cut -c1-200)）→ 不恢复 daemon，等人工确认"
+           : > "$HOME/.dsh/hindsight-cloud-hardstop.logged"
+        fi
+        exit 0
+     fi
      # 安静时段：到点自动解除；窗口内一律不拉起，在跑则停机
      if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; fi
      if [ -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
@@ -145,9 +158,25 @@ case "$MODE" in
            # ★ 远端 ollama 一旦被停/重启，daemon 的 HTTP 连接池就会陈旧（表现为空错误
            #   "Ollama connection error after 2 attempts:" → retain 掉云端）。拉起游戏本后清一次池。
            #   2026-09-23 经先生定夺加入；背景见技能 §连接池陈旧。
-           sleep 3
-           launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
-             && log "已顺带清 hindsight 连接池（kickstart daemon）"
+           # ⚠️ 2026-09-25 事故：本脚本每 60s 跑一次，而游戏本不可达时 daemon 启动要等
+           #   2×76s 的 ollama 连接校验 —— kickstart -k 每次都在启动途中把它 SIGKILL
+           #   （launchctl 里 last exit = -9），9077 永远绑不上 → 无限重启循环。
+           #   连接池陈旧只可能发生在 daemon **正在服务** 的时候（游戏本重启而 daemon 没重启），
+           #   所以判据收紧为「9077 已监听才清池」，另加 5 分钟防抖。
+           if nc -z -w 3 127.0.0.1 9077 2>/dev/null; then
+              now_ts=$(date +%s)
+              last_kick=$(cat "$HOME/.dsh/.hindsight-last-kick" 2>/dev/null || echo 0)
+              case "$last_kick" in ''|*[!0-9]*) last_kick=0 ;; esac
+              if [ $((now_ts - last_kick)) -ge 300 ]; then
+                 sleep 3
+                 launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
+                   && { echo "$now_ts" > "$HOME/.dsh/.hindsight-last-kick"; log "已顺带清 hindsight 连接池（kickstart daemon）"; }
+              else
+                 log "清池防抖中（${last_kick}，<300s）→ 跳过 kickstart"
+              fi
+           else
+              log "daemon 尚未就绪（9077 未监听）→ 跳过清池，避免打断启动"
+           fi
         fi
      elif [ "$sidle" -ge "$STOP_AFTER" ] && [ "$uidle" -ge "$STOP_AFTER" ] && [ "$hbusy" = "0" ]; then
         if [ "$up" = "0" ]; then log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s），游戏本已停机"; exit 0; fi
