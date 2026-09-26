@@ -1,0 +1,24 @@
+--- agent.py.bak-20260926-170620	2026-09-05 20:31:21
++++ agent.py	2026-09-26 17:06:20
+@@ -10,6 +10,7 @@
+ import asyncio
+ import json
+ import logging
++import os
+ import time
+ from typing import TYPE_CHECKING, Any, Awaitable, Callable
+ 
+@@ -677,6 +678,13 @@
+     async def _tracked_llm_call(prompt: str, trace_scope: str, system_prompt: str, completion_cap: int | None) -> str:
+         """One tool-less LLM call with usage/trace accounting folded in."""
+         nonlocal total_input_tokens, total_output_tokens, total_cached_tokens, total_thoughts_tokens
++        # ── 先生 2026-09-26 定档：单轮历史令牌硬顶（防把 REFLECT_MAX_CONTEXT_TOKENS 调大绕过护栏）──
++        _history_hard_cap = int(os.environ.get("HINDSIGHT_API_REFLECT_MAX_HISTORY_TOKENS", "60000"))
++        if max_context_tokens > _history_hard_cap:
++            logger.warning(
++                f"[REFLECT] max_context_tokens={max_context_tokens} 超过单轮历史硬顶 {_history_hard_cap} → 已钳制"
++            )
++            max_context_tokens = _history_hard_cap
+         llm_start = time.time()
+         response, usage = await llm_config.call(
+             messages=[

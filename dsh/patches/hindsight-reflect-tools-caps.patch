@@ -1,0 +1,50 @@
+--- tools.py.bak-20260926-170620	2026-09-05 20:31:21
++++ tools.py	2026-09-26 17:06:20
+@@ -10,6 +10,7 @@
+ import json
+ import logging
+ import uuid
++import os
+ from dataclasses import replace
+ from datetime import datetime, timezone
+ from typing import TYPE_CHECKING, Any
+@@ -22,7 +23,12 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
++# ── 先生 2026-09-26 定档（本地注入护栏，见 ~/.dsh/AGENTS.md §3）────────────
++# 单个工具结果 ≤20k 令牌；source_facts ≤2000 令牌。工具层硬顶：LLM 把 max_tokens 传再大也会被钳制。
++_REFLECT_TOOL_MAX_TOKENS_HARD_CAP = int(os.environ.get("HINDSIGHT_API_REFLECT_TOOL_MAX_TOKENS", "20000"))
++_REFLECT_SOURCE_FACTS_HARD_CAP = int(os.environ.get("HINDSIGHT_API_REFLECT_SOURCE_FACTS_MAX_TOKENS", "2000"))
+ 
++
+ #: Retrieval plumbing that the reflect agent never reads, dropped from tool
+ #: results before they reach the model.
+ #:
+@@ -239,10 +245,14 @@
+     Returns:
+         Dict with matching observations including freshness info and source memories
+     """
++    # 先生定档：单条工具结果令牌硬顶
++    if max_tokens is None or int(max_tokens) <= 0:
++        max_tokens = 5000
++    max_tokens = min(int(max_tokens), _REFLECT_TOOL_MAX_TOKENS_HARD_CAP)
+     include_source_facts = source_facts_max_tokens != -1
+     recall_kwargs: dict[str, Any] = {}
+     if include_source_facts and source_facts_max_tokens > 0:
+-        recall_kwargs["max_source_facts_tokens"] = source_facts_max_tokens
++        recall_kwargs["max_source_facts_tokens"] = min(int(source_facts_max_tokens), _REFLECT_SOURCE_FACTS_HARD_CAP)
+ 
+     # Use an internal request context so this recall is not billed as a
+     # user-facing operation. The reflect caller is already billed for the
+@@ -330,6 +340,10 @@
+     Returns:
+         Dict with list of matching memories including raw chunk text (when include_chunks)
+     """
++    # 先生定档：单条工具结果令牌硬顶
++    if max_tokens is None or int(max_tokens) <= 0:
++        max_tokens = 2048
++    max_tokens = min(int(max_tokens), _REFLECT_TOOL_MAX_TOKENS_HARD_CAP)
+     # Only world/experience are valid for raw recall (observation is handled by search_observations)
+     recall_fact_type = [ft for ft in (fact_types or ["experience", "world"]) if ft in ("world", "experience")]
+     internal_ctx = replace(request_context, internal=True)
