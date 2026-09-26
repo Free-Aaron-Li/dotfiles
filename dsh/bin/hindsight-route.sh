@@ -131,6 +131,22 @@ laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/nul
 #   laptop_full_clocks；落标 ~/.dsh/laptop-gpu-capped 用于判断「当前可能被锁频」，避免每分钟白 ssh。
 laptop_quiet_clocks(){ ssh_l 'nvidia-smi -lgc 210,900' >/dev/null 2>&1 && : > "$HOME/.dsh/laptop-gpu-capped"; }
 laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1; rm -f "$HOME/.dsh/laptop-gpu-capped"; }
+# ★ 限频粘性看门狗（2026-09-27 实测发现）：官方控制中心/显卡驱动事件会**静默撤销** -lgc，
+#   标记文件仍在 ⇒ route.sh 以为已限频、实际 SM 跑在 2250MHz/93W/86℃（等于降噪失效）。
+#   仅在载态（util ≥ 30%）探测，避免静息时钟偏低导致误判；补锁幂等，代价 = 每分钟一次 ssh。
+laptop_clock_watchdog(){
+  [ -f "$HOME/.dsh/laptop-gpu-capped" ] || return 0
+  [ "${1:-0}" = "1" ] || return 0
+  local q sm util
+  q=$(ssh_l 'nvidia-smi --query-gpu=clocks.sm,utilization.gpu --format=csv,noheader,nounits' | tr -d ' \r')
+  sm=${q%%,*}; util=${q##*,}
+  case "${sm:-x}" in ''|*[!0-9]*) return 0 ;; esac
+  case "${util:-x}" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$util" -ge 30 ] && [ "$sm" -gt 1000 ]; then
+     ssh_l 'nvidia-smi -lgc 210,900' >/dev/null 2>&1 \
+        && log "限频看门狗：SM ${sm}MHz（util ${util}%）⇒ 外部已撤销锁频，补锁 900MHz"
+  fi
+}
 pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
   local log="$PROF/coding-agent.log" ts last now_ts last_kick     #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
   ts=$(tail -n 400 "$log" 2>/dev/null | grep "Ollama connection error" | tail -1 | awk '{print $1" "$2}')   # 清一次池就能恢复。
@@ -207,6 +223,8 @@ case "$MODE" in
            [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && laptop_full_clocks
         fi
      fi
+     # ★ 限频粘性看门狗（任何分支之后都跑一次）：标记说「已限频」但实测 SM 很高 ⇒ 补锁
+     laptop_clock_watchdog "$up"
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
      #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
      #   watch 绝不自动恢复（否则 60s 内就会重新烧钱）
