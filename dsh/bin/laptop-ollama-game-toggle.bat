@@ -25,7 +25,8 @@ echo.
 echo   [已暂停] 模型已卸载，显存已释放。
 echo   若此处提示权限不足，游戏本看门狗会在 1 分钟内完成停服。
 echo.
-echo   注意：暂停期间 DSH 的记忆处理会改走云端（有费用）。
+echo   注意：暂停期间 DSH 的记忆处理会暂停（hindsight daemon 停用），不会改走云端；
+echo         游戏结束后双击本文件即自动恢复（Mac 侧每分钟检查旗标）。
 echo   游戏结束后，再双击本文件即可恢复。
 echo.
 timeout /t 10 /nobreak >nul 2>&1

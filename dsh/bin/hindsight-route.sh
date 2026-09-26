@@ -7,7 +7,7 @@
 #           不再停游戏本 ollama（旧行为：切 Mac 算力 + 停游戏本），也不再降级到 Mac 主算力。
 #   mac：先生玩游戏/显存被占时的**降级档**，纯本机 Mac 算力（兜底也指回 Mac）→ 绝不抢游戏本显存。
 #   08:00：无论是否有会话，恢复白天全功率（并解除 GPU 限频）
-# 用法: hindsight-route.sh day | night | night-force | mac | watch | status
+# 用法: hindsight-route.sh day | night | night-force | mac | quiet-on | quiet-off | watch | status
 set -u
 MODE="${1:-status}"
 GPU_CAPPED=""; [ -f "$HOME/.dsh/laptop-gpu-capped" ] && GPU_CAPPED=1
@@ -17,6 +17,9 @@ IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
 QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
+# 强制安静开关（2026-09-26 先生夜测风噪）：存在 = 即使窗口外也保持 night 档 + GPU 限频；
+#   由 route.sh quiet-on / quiet-off 维护（夜里先生要安静时手动开，白天手动关）。
+QUIET_FORCE="$HOME/.dsh/laptop-quiet-force"
 # watch 启停判据（2026-09-21 修正）：
 #   启动 = 会话活跃（会话日志 mtime < ACTIVE_LIMIT）**或** 先生有新消息
 #   停机 = 会话与先生**双双**空闲 ≥ STOP_AFTER 才停
@@ -167,6 +170,8 @@ wake_up(){
   log "⚠️ 游戏本启动触发连续 3 次失败（游戏本 08:00 自带兜底任务仍会拉起服务）"
 }
 case "$MODE" in
+  quiet-on)  : > "$QUIET_FORCE"; cool_down; log "强制安静：已开（窗口外也保持 night 档 + GPU 限频 900MHz）" ;;
+  quiet-off) rm -f "$QUIET_FORCE"; wake_up; log "强制安静：已关（恢复 day 档满功率）" ;;
   day)       wake_up ;;
   night-force) cool_down ;;
   night)
@@ -192,7 +197,8 @@ case "$MODE" in
      # ★ 2026-09-26 先生令（night 档仍用游戏本 + 大幅降噪）：窗口内一律 night 档（低并发 + GPU 限频 900MHz），
      #   窗口外一律 day 档（满功率）；先生的游戏旗标优先（游戏时既不降频、也不切档）。
      if [ "$gaming" = "0" ] && ! in_quiet; then
-        if in_window; then
+        if in_window || [ -f "$QUIET_FORCE" ]; then
+           [ -f "$QUIET_FORCE" ] && ! in_window && log "强制安静中（quiet-on）→ 窗口外也保持 night 档 + 限频"
            is_night_route || { [ "$hbusy" = "0" ] && route_switch_ok && apply_route night \
               && log "窗口内 → 已切 night 档（游戏本 + 低并发 2 路 + GPU 限频）"; }
            [ "$up" = "1" ] && { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || laptop_quiet_clocks; }
@@ -214,13 +220,26 @@ case "$MODE" in
         fi
         exit 0
      fi
+     # ★ 先生 2026-09-26 22:5x 令：游戏模式开启时我方负载降到最低
+     #   放下 = 停 hindsight daemon（不跑任何推理、不再对已停的 ollama 重试刷错误）+ 落 nostart 标
+     #   + 解除 GPU 限频（把 GPU 完整让给游戏）；游戏结束（旗标消失）由下面的恢复块自动拉起 daemon。
+     if [ "$gaming" = "1" ]; then
+        laptop_nostart_set
+        if [ ! -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
+           launchctl disable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+           launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+           : > "$HOME/.dsh/hindsight-daemon-paused"
+           log "游戏模式（先生桌面开关）→ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
+        fi
+        exit 0
+     fi
      # 安静时段：到点自动解除；窗口内一律不拉起，在跑则停机
      if [ -f "$QUIET_FILE" ] && ! in_quiet; then rm -f "$QUIET_FILE"; log "安静时段结束 → 恢复正常启停判据"; laptop_nostart_clear; fi
      if [ -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
         launchctl enable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
         launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.hindsight.daemon.plist" >/dev/null 2>&1
         rm -f "$HOME/.dsh/hindsight-daemon-paused"
-        log "安静时段结束 → 已恢复 hindsight daemon（记忆处理回归本地）"
+        log "已恢复 hindsight daemon（安静时段 / 游戏模式结束 → 记忆处理回归本地）"
      fi
      if in_quiet; then
         # ★ 安静时段必须**停掉 daemon 本身**，否则记忆处理会整夜转到云端烧钱
@@ -318,11 +337,12 @@ case "$MODE" in
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;
-  status)    echo "当前档位: $(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" | cut -d= -f2)${GPU_CAPPED:+（游戏本 GPU 限频中）}"
+  status)    QF=""; [ -f "$QUIET_FORCE" ] && QF="｜强制安静：开（窗口外也保持 night 档 + 限频）"
+             echo "当前档位: $(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" | cut -d= -f2)${GPU_CAPPED:+（游戏本 GPU 限频中）}"
              MC=$(grep -E '^HINDSIGHT_API_LLM_MAX_CONCURRENT=' "$ENV" | cut -d= -f2)
              echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)｜并发 ${MC:-默认 32（该档未设并发上限）}"
              echo "先生消息空闲: $(user_idle_secs)s（启动阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s（停机阈值 ${STOP_AFTER}s）"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
-  *) echo "用法: $0 day|night|night-force|mac|watch|status" >&2; exit 2 ;;
+  *) echo "用法: $0 day|night|night-force|mac|quiet-on|quiet-off|watch|status" >&2; exit 2 ;;
 esac
 exit 0
