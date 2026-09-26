@@ -84,7 +84,7 @@ fi
 [ -f "$HOME/.dsh/laptop-game-pause.flag" ] && echo "🎮 游戏模式暂停标记：$(head -1 "$HOME/.dsh/laptop-game-pause.flag" 2>/dev/null | tr -d '\r')（route.sh 降级走本机 Mac qwen3-4b-16k，非云端，已知情）" >> "$TMP"
 
 # ② 云端账目：近 10 分钟用量 / 非计划回落 episode / 计划内当日累计 / 硬帽判定
-LOCALOK="$LOCALOK" FAIL_CONFIRMED="$FAIL_CONFIRMED" PROBE_STREAK="${STREAK:-0}" python3 - "$MSGF" "$STATEF" "$STATE" "$SPENDLOG" "$API" "$CAP_UNPLANNED" "$CAP_SINGLE" "$CAP_PLANNED_DAILY" "$STORM" <<'PY'
+LOCALOK="$LOCALOK" FAIL_CONFIRMED="$FAIL_CONFIRMED" PROBE_STREAK="${STREAK:-0}" EP_CONFIRM="${EP_CONFIRM:-2}" python3 - "$MSGF" "$STATEF" "$STATE" "$SPENDLOG" "$API" "$CAP_UNPLANNED" "$CAP_SINGLE" "$CAP_PLANNED_DAILY" "$STORM" <<'PY'
 import json,urllib.request,urllib.parse,datetime,sys,os
 MSGF,STATEF,STATE,SPENDLOG,API=sys.argv[1:6]
 CAP_U,CAP_S,CAP_P,STORM=float(sys.argv[6]),float(sys.argv[7]),float(sys.argv[8]),int(sys.argv[9])
@@ -100,6 +100,7 @@ state=load(STATE)
 localok=os.environ.get("LOCALOK","0")=="1"
 failconf=os.environ.get("FAIL_CONFIRMED","0")=="1"   # ★ a：连续 ≥EP_CONFIRM 周期才认「本地不可用」
 streak=int(os.environ.get("PROBE_STREAK","0") or 0)
+epc=int(os.environ.get("EP_CONFIRM","2") or 2)   # ★ 清池：掉线跃迁只清一次，避免持续掉线时反复 kick
 local_eff=localok or not failconf                    # 未确认的瞬时抖动不算本地不可用（不开回落窗口）
 
 # ── 回落窗口：本地不可用即开始，恢复即结束（窗口内任何云端调用都算非计划）
@@ -194,9 +195,14 @@ if CAP_P>0 and pday>=CAP_P: hard.append("计划内云端当日 ≈¥%.2f ≥ ¥%
 # retain 回落 = daemon HTTP 连接池陈旧的典型症状（技能 §连接池陈旧）→ 自动清池（10 分钟最多一次）
 try: last_fix=datetime.datetime.fromisoformat(state.get("last_pool_fix",""))
 except Exception: last_fix=None
-# ★ c：探针确认失败（或 retain 出现新云端调用）→ 请求清 daemon 连接池（10 分钟最多一次）
-poolfix=bool(not hard and (last_fix is None or (now-last_fix).total_seconds()>600)
-             and (failconf or (localok and new_unp>0)))
+# ★ c：清池自愈（先生 2026-09-26 18:14 令）。只有两种情形该清池：
+#   ① 本地可达，但近 10 分钟又冒出新云端调用 → 连接池陈旧的典型症状（10 分钟最多一次）
+#   ② 本地探针刚刚被确认不可用（streak 恰好 == EP_CONFIRM 的那一次跃迁）→ 只清这一次；
+#      持续掉线时 streak 继续增长 ⇒ 不再 kick，避免每 10 分钟重启 daemon 打断在跑的 retain/consolidation
+rateok=(last_fix is None or (now-last_fix).total_seconds()>600)
+pf_cloud=bool(localok and new_unp>0 and rateok)
+pf_offline=bool(failconf and streak==epc)
+poolfix=bool(not hard and (pf_cloud or pf_offline))
 if poolfix: state["last_pool_fix"]=now.isoformat()
 
 msg=[]
@@ -210,7 +216,10 @@ if pday>0:
 if not recent and ucount==0 and pday==0:
     msg.append("（接口当前无云端调用记录）")
 if poolfix:
-    msg.append("🔧 本地连接抖动/retain 回落（daemon 连接池陈旧的典型症状）→ 已请求清池 kickstart daemon")
+    if pf_offline:
+        msg.append("🔧 本地已被确认不可用 → 清一次 daemon 连接池（kickstart -k）；本次掉线只清这一次，不反复重启")
+    else:
+        msg.append("🔧 本地可达但仍有新云端调用（daemon 连接池陈旧的典型症状）→ 已请求清池 kickstart daemon")
 if hard:
     msg.append("🔴 触发云端硬帽：" + "；".join(hard) + " → 立即停 daemon（需人工确认后恢复）")
 open(MSGF,"w").write("\n".join(msg))
@@ -221,7 +230,7 @@ json.dump({"hard":bool(hard),"hard_reason":"；".join(hard),"recent10":len(recen
            "ucost":round(ucost,4),"ucalls":ucount,"pday":round(pday,4),"pday_calls":pdayn,
            "single_max":round(newmax,4),"episode_start":ep.get("start","")[:16],
            "scopes":ep.get("scopes",[]),"fb_new":fb_new,"failconf":failconf,
-           "probe_streak":streak},open(STATEF,"w"),ensure_ascii=False)
+           "probe_streak":streak,"poolfix_offline":pf_offline,"poolfix_cloud":pf_cloud},open(STATEF,"w"),ensure_ascii=False)
 PY
 if [ -s "$MSGF" ]; then { cat "$MSGF"; echo; } >> "$TMP"; NOTE=1; fi
 
