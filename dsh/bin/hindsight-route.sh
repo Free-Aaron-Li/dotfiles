@@ -1,12 +1,16 @@
 #!/bin/bash
 # hindsight 日夜路由（用户 2026-09-18 决策 v2）
-#   白天：主 = 游戏本 qwen3:8b（全功率）
-#   夜间：00:00–08:00 窗口内，且「最近 30 分钟无会话活动」才降温
-#         （降温 = 主切本机 qwen3-4b-16k + 停游戏本 ollama；有活跃会话则保持全功率，稍后重试）
-#   08:00：无论是否有会话，恢复白天全功率
-# 用法: hindsight-route.sh day | night | night-force | watch | status
+#   白天（day）：主 = 游戏本 qwen3:8b 全功率，兜底本机 Mac qwen3-4b-16k
+#   夜间（night）：00:00–08:00 窗口内且「最近 30 分钟无会话活动」才降档
+#         ★ 2026-09-26 先生令：night 档**仍然用游戏本**，只是「大幅降噪」——
+#           GPU 锁频 900MHz（实测 115W→54W、78℃→69℃）+ 并发压到最低（见该档 HINDSIGHT_API_*_MAX_CONCURRENT）。
+#           不再停游戏本 ollama（旧行为：切 Mac 算力 + 停游戏本），也不再降级到 Mac 主算力。
+#   mac：先生玩游戏/显存被占时的**降级档**，纯本机 Mac 算力（兜底也指回 Mac）→ 绝不抢游戏本显存。
+#   08:00：无论是否有会话，恢复白天全功率（并解除 GPU 限频）
+# 用法: hindsight-route.sh day | night | night-force | mac | watch | status
 set -u
 MODE="${1:-status}"
+GPU_CAPPED=""; [ -f "$HOME/.dsh/laptop-gpu-capped" ] && GPU_CAPPED=1
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
 IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
@@ -73,7 +77,12 @@ hindsight_busy(){
   [ -z "$pb" ] && { echo 0; return; }
   if printf '%s' "$pb" | grep -qE 'claimable=[1-9]|assigned=[1-9]'; then echo 1; else echo 0; fi
 }
-is_night_route(){ grep -q '^HINDSIGHT_API_LLM_MODEL=qwen3-4b-16k' "$ENV"; }
+# ★ 2026-09-26：档位判定改为读档位标记（三档文件都有 HINDSIGHT_ROUTE_TIER=day|night|mac）。
+#   旧实现靠模型名 qwen3-4b-16k 判 night —— night 档改用游戏本 qwen3:8b 后必然误判，
+#   会让 promote_to_day 永不生效、fallback_to_local 的「已在该档」判断失效。
+is_day_route(){   grep -q '^HINDSIGHT_ROUTE_TIER=day'   "$ENV" 2>/dev/null; }
+is_night_route(){ grep -q '^HINDSIGHT_ROUTE_TIER=night' "$ENV" 2>/dev/null; }
+is_mac_route(){   grep -q '^HINDSIGHT_ROUTE_TIER=mac'   "$ENV" 2>/dev/null; }
 # ★ 2026-09-26 先生令：游戏本显存不够/在玩游戏时，记忆处理**降级到本机 Mac 算力**，
 #   不再落云端（旧行为是 log「走云端」→ 直接烧钱）。判据 = 游戏本显存水位 + 游戏旗标。
 VRAM_FREE_LIMIT=1500   # MiB：超过视为游戏/其它程序占用显存
@@ -98,20 +107,27 @@ route_switch_ok(){   # 路由切换防抖 300s，避免游戏开关导致 daemon
   if [ $((now_ts - last)) -lt 300 ]; then log "档位切换防抖中（<300s）→ 跳过"; return 1; fi
   echo "$now_ts" > "$HOME/.dsh/.hindsight-last-route"; return 0
 }
-fallback_to_local(){   # 降级：切夜间档（本机 qwen3-4b-16k，全本地算力）
-  is_night_route && { log "已在本机算力档，跳过切换"; return 0; }
-  mac_local_ready || return 1
+fallback_to_local(){   # 降级：切 mac 档（纯本机 Mac qwen3-4b-16k；★ 2026-09-26 改：不再用 night 档，
+  is_mac_route && { log "已在本机 Mac 算力档，跳过切换"; return 0; }   # night 档已改成游戏本算力，
+  mac_local_ready || return 1                                        # 拿它当「别碰游戏本」的档会反向抢显存）
   route_switch_ok || return 0
-  apply_route night
+  apply_route mac
 }
 promote_to_day(){      # 恢复：游戏本空闲后切回白天档（游戏本 qwen3:8b）
-  is_night_route || return 0
+  is_day_route && { log "已是白天档，跳过"; return 0; }
   route_switch_ok || return 0
   apply_route day
 }
 laptop_nostart_set(){   # ★ 2026-09-26：Mac 判定「现在不要游戏本」时落标，
   ssh_l 'echo quiet > C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }  # 让游戏本侧显存守护不要自动拉起
 laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }
+# ★ 2026-09-26 先生令（night 档仍用游戏本，但要「大幅降噪」）：
+#   实测 RTX 4070 Laptop 锁 900MHz：功耗 115W→54W、温度 78℃→69℃，风扇噪音大幅下降；
+#   -pl（功耗墙）在本机不支持（"not supported in current scope"），锁频是唯一可用的硬件降噪手段。
+#   锁频是「粘性」的（重启/重启 ollama 都不会自己解除），所以每一条「回白天 / 玩游戏 / 停机」路径都必须调
+#   laptop_full_clocks；落标 ~/.dsh/laptop-gpu-capped 用于判断「当前可能被锁频」，避免每分钟白 ssh。
+laptop_quiet_clocks(){ ssh_l 'nvidia-smi -lgc 210,900' >/dev/null 2>&1 && : > "$HOME/.dsh/laptop-gpu-capped"; }
+laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1; rm -f "$HOME/.dsh/laptop-gpu-capped"; }
 pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
   local log="$PROF/coding-agent.log" ts last now_ts last_kick     #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
   ts=$(tail -n 400 "$log" 2>/dev/null | grep "Ollama connection error" | tail -1 | awk '{print $1" "$2}')   # 清一次池就能恢复。
@@ -132,10 +148,15 @@ apply_route(){
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
   log "已切 $1 路由：$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
 }
-cool_down(){ laptop_nostart_set; apply_route night && { ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null && log "已触发游戏本降温任务" || log "⚠️ 游戏本降温任务触发失败（SSH 不可用？）"; }; }
+cool_down(){   # ★ 2026-09-26 先生令：night 档改用游戏本（不再停机），改为「GPU 限频降噪 + 低并发」
+  laptop_nostart_clear   # night 档要游戏本在岗，别落「不要让显存守护拉起」的标
+  apply_route night && { laptop_quiet_clocks && log "已请求游戏本 GPU 限频降噪（900MHz：115W→54W、78→69℃）" \
+    || log "⚠️ 游戏本限频失败（night 档仍以低并发运行）"; }
+}
 wake_up(){
   laptop_nostart_clear
   apply_route day
+  laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc）"
   if in_quiet; then log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 跳过游戏本启动（不打扰先生）"; return 0; fi
   local i
   for i in 1 2 3; do
@@ -158,6 +179,28 @@ case "$MODE" in
      uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.13:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
+     # ★ 2026-09-26 先生令配套：先生玩游戏（桌面开关写旗标）时立刻解除 GPU 限频，绝不拖慢游戏
+     gaming=0
+     if [ "$up" = "1" ] && { in_window || [ -f "$HOME/.dsh/laptop-gpu-capped" ]; }; then
+        case "$(ssh_l 'if exist C:\Users\test_\ollama-pause.flag (echo PAUSED)')" in
+          *PAUSED*) gaming=1 ;;
+        esac
+        if [ "$gaming" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ]; then
+           laptop_full_clocks; log "检测到先生游戏模式 → 已解除游戏本 GPU 限频（恢复满速）"
+        fi
+     fi
+     # ★ 2026-09-26 先生令（night 档仍用游戏本 + 大幅降噪）：窗口内一律 night 档（低并发 + GPU 限频 900MHz），
+     #   窗口外一律 day 档（满功率）；先生的游戏旗标优先（游戏时既不降频、也不切档）。
+     if [ "$gaming" = "0" ] && ! in_quiet; then
+        if in_window; then
+           is_night_route || { [ "$hbusy" = "0" ] && route_switch_ok && apply_route night \
+              && log "窗口内 → 已切 night 档（游戏本 + 低并发 2 路 + GPU 限频）"; }
+           [ "$up" = "1" ] && { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || laptop_quiet_clocks; }
+        else
+           is_day_route || { route_switch_ok && apply_route day && log "窗口外 → 已切回 day 档（满功率）"; }
+           [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && laptop_full_clocks
+        fi
+     fi
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
      #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
      #   watch 绝不自动恢复（否则 60s 内就会重新烧钱）
@@ -189,6 +232,7 @@ case "$MODE" in
            log "安静时段 → 已停 hindsight daemon（避免整夜云端处理），窗口结束自动恢复"
         fi
         laptop_nostart_set   # 安静时段不让游戏本显存守护把 ollama 又拉起来
+        laptop_full_clocks   # ★ 安静时段本就停机：限频必须解除（否则先生夜里玩游戏会被压在 900MHz）
         if [ "$up" = "1" ]; then
            ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 \
              && log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 已请求游戏本停机（先生休息）"
@@ -206,6 +250,7 @@ case "$MODE" in
           *PAUSED*)
              echo "paused (detected $(date '+%F %T'))" > "$HOME/.dsh/laptop-game-pause.flag"
              log "游戏模式暂停中（先生桌面开关）→ 不启动游戏本；降级走本机 Mac 算力（不落云端）"
+             laptop_full_clocks   # ★ 先生在玩游戏：立刻解除 GPU 限频，绝不拖慢游戏
              fallback_to_local
              exit 0 ;;
         esac
@@ -213,13 +258,14 @@ case "$MODE" in
         vram=$(laptop_vram_used)
         if [ -n "$vram" ] && [ "$vram" -gt "$VRAM_FREE_LIMIT" ] 2>/dev/null; then
            log "游戏本显存被占用（${vram}MiB > ${VRAM_FREE_LIMIT}MiB，游戏在跑）→ 不拉起，降级走本机 Mac 算力"
+           laptop_full_clocks   # ★ 同上：游戏/显存被占 → 解除限频
            fallback_to_local
            exit 0
         fi
         laptop_nostart_clear
         if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then
            log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}，显存 ${vram:-?}MiB）→ 已请求游戏本启动"
-           promote_to_day
+           in_window || promote_to_day   # ★ 2026-09-26：窗口内保持 night 档，只有窗口外才切回满功率
            # ★ 远端 ollama 一旦被停/重启，daemon 的 HTTP 连接池就会陈旧（表现为空错误
            #   "Ollama connection error after 2 attempts:" → retain 掉云端）。拉起游戏本后清一次池。
            #   2026-09-23 经先生定夺加入；背景见技能 §连接池陈旧。
@@ -261,13 +307,22 @@ case "$MODE" in
            log "空闲 ≥${STOP_AFTER}s，但守护进程 worker 仍占用 ${busy_slots} 个槽位（任务在跑）→ 暂不停机"
            exit 0
         fi
+        # ★ 2026-09-26 先生令：窗口内（night 档区间）游戏本**不再停机**，改为保持在线 + GPU 限频降噪。
+        #   理由：night 档已改成游戏本算力，停掉游戏本等于夜间无本地算力（Mac ollama 已按先生令停用）。
+        if in_window; then
+           laptop_nostart_clear
+           [ "$up" = "1" ] && log "窗口内空闲 ≥${STOP_AFTER}s → 游戏本保持在线（night 档：低并发 + GPU 限频）"
+           exit 0
+        fi
         laptop_nostart_set; ssh_l 'schtasks /Run /TN ollama-night-stop' >/dev/null 2>&1 && log "会话与先生均空闲 ≥${STOP_AFTER}s（会话 ${sidle}s / 先生 ${uidle}s）→ 已请求游戏本停机"
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;
-  status)    echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
+  status)    echo "当前档位: $(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" | cut -d= -f2)${GPU_CAPPED:+（游戏本 GPU 限频中）}"
+             MC=$(grep -E '^HINDSIGHT_API_LLM_MAX_CONCURRENT=' "$ENV" | cut -d= -f2)
+             echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)｜并发 ${MC:-默认 32（该档未设并发上限）}"
              echo "先生消息空闲: $(user_idle_secs)s（启动阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s（停机阈值 ${STOP_AFTER}s）"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
-  *) echo "用法: $0 day|night|night-force|status" >&2; exit 2 ;;
+  *) echo "用法: $0 day|night|night-force|mac|watch|status" >&2; exit 2 ;;
 esac
 exit 0
