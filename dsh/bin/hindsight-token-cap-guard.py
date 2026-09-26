@@ -3,6 +3,7 @@
 
 规则：hindsight 花费（daemon 侧云端 DeepSeek）≤ 1.5 × harness 花费（DSH agent 侧）
 口径 C：同日累计花费 ¥；价格 PIN,PCACHE,POUT = 2.0/0.5/8.0 ¥/M（与 hindsight-cloud-notice.sh 完全一致）
+harness 侧 = cost-meter 账本当日记账 − 外部源注入（byProviderModel 里 `hindsight:*` 桶，见 harness_today()）
 越界动作：硬停 daemon（hardstop 标记 + disable + bootout）+ 置 ALL-SESSIONS-PAUSED + 通知 + 留痕
 幂等：同一天同一状态只通知/留痕一次；绝不自动恢复（恢复须先生确认）
 样本保护：harness 当日 < ¥0.10 时判为样本不足，不判比值（避免除零误报）
@@ -45,8 +46,19 @@ def load(path, default):
 
 
 def harness_today():
+    """harness 侧当日花费 = 账本当日总额 − 外部源注入部分（providerKey 前缀 `hindsight:`）。
+
+    hindsight-cost-sync.mjs 会按先生 2026-09-26 批准的方案 A，把 daemon 自报用量
+    写进同一个 cost-meter 账本（官方跨进程契约：withLedgerLock + applyAccount + writeLedger）。
+    不减掉这部分，同一笔钱会被算进两侧、比值永远约等于 1.0，越界再也报不出来。
+    """
     d = (load(LEDGER, {}).get("days") or {}).get(now().strftime("%F")) or {}
-    return float(d.get("cost") or 0.0), d
+    total = float(d.get("cost") or 0.0)
+    injected = 0.0
+    for key, bucket in (d.get("byProviderModel") or {}).items():
+        if isinstance(key, str) and key.startswith("hindsight:") and isinstance(bucket, dict):
+            injected += float(bucket.get("cost") or 0.0)
+    return max(0.0, total - injected), d
 
 
 def hindsight_today():
