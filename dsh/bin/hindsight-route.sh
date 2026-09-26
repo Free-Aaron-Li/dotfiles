@@ -112,6 +112,20 @@ promote_to_day(){      # 恢复：游戏本空闲后切回白天档（游戏本 
 laptop_nostart_set(){   # ★ 2026-09-26：Mac 判定「现在不要游戏本」时落标，
   ssh_l 'echo quiet > C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }  # 让游戏本侧显存守护不要自动拉起
 laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }
+pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
+  local log="$PROF/coding-agent.log" ts last now_ts last_kick     #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
+  ts=$(tail -n 400 "$log" 2>/dev/null | grep "Ollama connection error" | tail -1 | awk '{print $1" "$2}')   # 清一次池就能恢复。
+  [ -n "$ts" ] || return 0
+  last=$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)
+  [ "$ts" = "$last" ] && return 0
+  nc -z -w 3 127.0.0.1 9077 2>/dev/null || return 0
+  now_ts=$(date +%s); last_kick=$(cat "$HOME/.dsh/.hindsight-last-kick" 2>/dev/null || echo 0)
+  case "$last_kick" in ''|*[!0-9]*) last_kick=0 ;; esac
+  [ $((now_ts - last_kick)) -ge 300 ] || return 0
+  echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"; echo "$now_ts" > "$HOME/.dsh/.hindsight-last-kick"
+  launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
+    && log "检测到连接池陈旧（$ts 的 ollama 空错误）→ 已清池重启 daemon"
+}
 apply_route(){
   local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
   cp -p "$src" "$ENV" && chmod 600 "$ENV" || { log "❌ 写 env 失败"; return 1; }
@@ -185,7 +199,7 @@ case "$MODE" in
      fi
      # ★ 会话安静 != 没活干：hindsight 后台有待办也必须拉起游戏本（2026-09-23 计费事故）
      if [ "$sidle" -lt "$ACTIVE_LIMIT" ] || [ "$uidle" -lt "$ACTIVE_LIMIT" ] || [ "$hbusy" = "1" ]; then
-        if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; exit 0; fi
+        if [ "$up" = "1" ]; then log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s），游戏本已在运行"; pool_clear_if_new_error; exit 0; fi
         # 游戏模式：先生双击桌面开关写了旗标（游戏本侧维护）→ 暂停期间绝不拉起
         # ⚠️ Windows echo 输出是 CRLF，$() 只吃掉 \n 会剩 \r，必须用通配匹配而非等值比较
         case "$(ssh_l 'if exist C:\Users\test_\ollama-pause.flag (echo PAUSED)')" in
