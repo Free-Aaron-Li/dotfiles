@@ -4,6 +4,7 @@
 -- 重新编译：osacompile -o ~/Applications/黑武士告警.app ~/.files/dsh/bin/lib/黑武士告警.applescript
 
 property notifyLib : "/Users/lijc/.files/dsh/bin/lib/notify.sh"
+property notifyApp : "/Users/lijc/Applications/黑武士通知.app/Contents/MacOS/KagemushaNotify"
 property eventLog : "/Users/lijc/.dsh/logs/notify-events.jsonl"
 
 on run
@@ -24,7 +25,7 @@ on run
 				do shell script quoted form of notifyLib & " ack all"
 			end try
 		else if btn is "打开事件流" then
-			do shell script "open -a TextEdit " & quoted form of eventLog
+			do shell script "nohup " & quoted form of notifyApp & " events --lines 300 >/dev/null 2>&1 &"
 		end if
 	end repeat
 end run

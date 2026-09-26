@@ -1,20 +1,34 @@
-"""黑武士统一通知（python 侧薄壳；行为与 lib/notify.sh 完全一致，单一真相源）。"""
-import pathlib
+#!/usr/bin/env python3
+# notify.py — notify.sh 的 Python 端口（薄壳：行为与命令行完全一致）
+# 用法：sys.path.insert(0, ".../lib"); import notify; notify.notify("critical", "标题", "正文",
+#        component="token-cap-guard", timeout=120, points="...", cause="...", advice="...")
+import os
 import subprocess
 
-NOTIFY = pathlib.Path.home() / ".files/dsh/bin/lib/notify.sh"
+LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notify.sh")
 
 
-def notify(level, title, message, component="dsh", sticky=False, no_sound=False, timeout=None):
-    """level: info|progress|warn|alert|critical. critical 默认阻塞到用户点确认（或 timeout 秒后自动消失）。"""
-    args = [str(NOTIFY), level, str(title), str(message), "--component", str(component)]
+def notify(level, title, message, component="dsh", persona=None, sticky=False,
+           no_sound=False, timeout=None, points=None, cause=None, advice=None,
+           detail=None, **kw):
+    """四级通知；返回 notify.sh 的退出码（0=已处理）。"""
+    cmd = [LIB, level, title, message, "--component", component]
+    for flag, val in (("--persona", persona), ("--points", points), ("--cause", cause),
+                      ("--advice", advice), ("--detail", detail)):
+        if val:
+            cmd += [flag, str(val)]
     if sticky:
-        args.append("--sticky")
+        cmd.append("--sticky")
     if no_sound:
-        args.append("--no-sound")
+        cmd.append("--no-sound")
     if timeout is not None:
-        args += ["--timeout", str(timeout)]
+        cmd += ["--timeout", str(timeout)]
     try:
-        return subprocess.run(args, capture_output=True, timeout=(timeout or 30) + 10).returncode == 0
+        return subprocess.run(cmd, capture_output=True, timeout=180).returncode
     except Exception:
-        return False
+        return 1
+
+
+if __name__ == "__main__":
+    import sys
+    raise SystemExit(notify(*sys.argv[1:]))

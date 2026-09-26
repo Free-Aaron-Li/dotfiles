@@ -128,7 +128,10 @@ def hard_stop(reason, harness, hind, ratio):
         import notify as _notify
         _notify.notify("critical", "Hindsight 花费越界",
                        "hindsight %.2f vs harness %.2f = %.1f×（上限 1.5×）→ 已硬停 daemon + 暂停全部会话" % (hind, harness, ratio),
-                       component="token-cap-guard", timeout=120)
+                       component="token-cap-guard", timeout=120,
+                       points="触发上限 1.5×（口径 C：花费 ¥）；当前 %.1f×；已 hardstop + disable + bootout daemon；已置 ALL-SESSIONS-PAUSED" % ratio,
+                       cause="hindsight 当日累计花费超过 harness 的 1.5 倍；今日主因是 11:17 起 reflect 扇出把同一批数据算了很多遍",
+                       advice="先生确认后用 breach.json 的 recover 字段恢复；根治见 AGENTS.md §3（压单个工具结果上限），代码层钳制待批")
     except Exception:
         pass
     try:

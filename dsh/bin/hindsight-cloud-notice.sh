@@ -201,7 +201,7 @@ PLANNED_WINDOW=0
 [ -f "$HOME/.dsh/laptop-game-pause.flag" ] && PLANNED_WINDOW=1
 FBNEW=$(python3 -c 'import json,sys;print(1 if json.load(open(sys.argv[1])).get("fb_new") else 0)' "$STATEF" 2>/dev/null || echo 0)
 if [ "$FBNEW" = "1" ] && [ "$PLANNED_WINDOW" = "0" ]; then
-  "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端回落" "游戏本不可达 → Hindsight 正在回落云端（非计划云端，计入 ¥5 硬帽）" --component cloud-notice >/dev/null 2>&1
+  "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端回落" "游戏本不可达 → Hindsight 正在回落云端（非计划云端，计入 ¥5 硬帽）" --component cloud-notice --points "本地算力（游戏本 ollama）不可达；已回落云端（非计划）；计入 ¥5 硬帽" --cause "远端 http://10.10.10.25:11434 无响应，本地算力不可用" --advice "尽快让游戏本恢复本地算力；回落期间每 60s 点名一次" >/dev/null 2>&1
 fi
 
 # ③ 硬帽 → 停 daemon（route.sh 见 hardstop 标记不再自动拉起）
@@ -252,7 +252,7 @@ EOF
     "已 disable+bootout daemon，写 ~/.dsh/hindsight-cloud-hardstop" \
     "$REASON；非计划云端 ≈¥$UCOST / $UCALLS 次；单条最高 ≈¥$SMAX；近10分钟 $REC10 次" >> "$LOG" 2>&1
   echo "🔴 已硬停 hindsight daemon（详见 ~/.dsh/hindsight-cloud-hardstop.md）—— 人工确认后方可恢复" >> "$TMP"
-  "$HOME/.files/dsh/bin/lib/notify.sh" critical "云端硬帽" "已触发 ¥5 云端硬帽：hindsight daemon 已停，需人工确认后恢复" --component cloud-notice >/dev/null 2>&1
+  "$HOME/.files/dsh/bin/lib/notify.sh" critical "云端硬帽" "已触发 ¥5 云端硬帽：hindsight daemon 已停，需人工确认后恢复" --component cloud-notice --points "非计划云端消费触顶 ¥5；已停 hindsight daemon；仅本场景允许报金额" --cause "云端回落累计消费达到单次 episode 上限（≥¥5）或单条调用 ≥¥5" --advice "人工确认后 rm -f ~/.dsh/hindsight-cloud-hardstop 并 bootstrap daemon" >/dev/null 2>&1
   NOTE=1
 fi
 
