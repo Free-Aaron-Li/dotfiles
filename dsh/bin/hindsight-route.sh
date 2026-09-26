@@ -8,7 +8,7 @@
 set -u
 MODE="${1:-status}"
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
-LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.25"
+LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
 IDLE_LIMIT=1800; WIN_START=0; WIN_END=8; ACTIVE_LIMIT=60; STOP_AFTER=300
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
@@ -156,7 +156,7 @@ case "$MODE" in
      else log "会话活跃（空闲 ${idle}s < ${IDLE_LIMIT}s）→ 保持全功率，20 分钟后重试"; fi ;;
   watch)
      uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
-     up=0; curl -s -o /dev/null -m 4 http://10.10.10.25:11434/api/version 2>/dev/null && up=1
+     up=0; curl -s -o /dev/null -m 4 http://10.10.10.13:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
      #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
@@ -249,7 +249,7 @@ case "$MODE" in
         #    retain 积压是后台工作，会话安静后仍在跑。此时停机会腰斩在途请求（Server disconnected）
         #    → 失败转移到 deepseek 计费（实测一次停机造成 86 次转移 + retain 落云端）。
         #    模型驻留 = 近 1 分钟内仍有调用（OLLAMA_KEEP_ALIVE=1m），视为"在干活"。
-        if curl -s -m 4 http://10.10.10.25:11434/api/ps 2>/dev/null | grep -q '"name"'; then
+        if curl -s -m 4 http://10.10.10.13:11434/api/ps 2>/dev/null | grep -q '"name"'; then
            log "空闲 ≥${STOP_AFTER}s，但游戏本仍有模型驻留（记忆处理在跑）→ 暂不停机"
            exit 0
         fi

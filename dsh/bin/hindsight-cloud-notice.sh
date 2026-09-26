@@ -39,7 +39,7 @@ CAP_UNPLANNED="${CAP_UNPLANNED:-5.00}"        # 非计划云端（本地回落�
 CAP_SINGLE="${CAP_SINGLE:-5.00}"              # 单条调用上限 ¥
 CAP_PLANNED_DAILY="${CAP_PLANNED_DAILY:-0}"   # 计划内云端（reflect/consolidation）日上限；0 = 只告警不硬停
 STORM="${STORM:-150}"                         # 近 10 分钟云端调用次数风暴阈值
-EP="${LAPTOP_ENDPOINT:-http://10.10.10.25:11434/api/version}"
+EP="${LAPTOP_ENDPOINT:-http://10.10.10.13:11434/api/version}"
 PS_EP="${EP%/api/version}/api/ps"
 TMP="$(mktemp)"; MSGF="$(mktemp)"; STATEF="$(mktemp)"; NOTE=0; LOCALOK=0
 # ★ a：探针三次方（单次 6s、最多 3 次、间隔 2s）+ 连续 EP_CONFIRM 个周期才认「不可用」
