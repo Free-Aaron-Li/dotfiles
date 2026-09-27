@@ -1,0 +1,194 @@
+#!/bin/bash
+# ~/.files/dsh/bin/laptop-link-watch.sh — 游戏本链路轻量看门（先生 2026-09-27 令）
+#
+#   ① 与游戏本通信中断（连续 FAIL_CONFIRM 拍探不通 10.10.10.13:11434）
+#        · 另一台叠加网节点也不通 / easytier-core 不在 ⇒ 归因「Mac 侧叠加网故障」→ alert（kagemusha）
+#        · 另一台节点还通 ⇒ 归因「游戏本自身离线」→ 只记日志（route.sh / cloud-notice 已在报「算力不可达」）
+#   ② Mac 侧故障持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
+#   ③ 通信恢复 → alert「✅ 本地算力已启动」+ 算力源明细（档位/模型/端点/游戏本模型表/中断时长/归因）
+#
+# 由 launchd 每 60s 触发（com.user.laptop-link-watch，经 lib/job-run.sh --quiet 外壳）。
+# 探针只用 nc/curl（带硬超时）：easytier 卡死时 ssh 会「握手成功但数据不动」而挂住数分钟。
+# 测试钩子：LINKWATCH_LAPTOP_CMD / LINKWATCH_PEER_CMD / LINKWATCH_EASYTIER_CMD / LINKWATCH_NOTIFY_CMD
+#           LINKWATCH_STATE / LINKWATCH_LOGDIR / LINKWATCH_NOW / LINKWATCH_TIER_ENV
+set -uo pipefail
+
+MODE="${1:-tick}"
+NOW="${LINKWATCH_NOW:-$(date +%s)}"
+
+LAPTOP_IP="${LINKWATCH_LAPTOP_IP:-10.10.10.13}"
+OLLAMA_PORT="${LINKWATCH_OLLAMA_PORT:-11434}"
+PEER_IP="${LINKWATCH_PEER_IP:-10.10.10.11}"      # ubuntu-Super-Server：用来区分「Mac 侧断」还是「游戏本离线」
+PEER_PORT="${LINKWATCH_PEER_PORT:-22}"
+LAPTOP_NAME="${LINKWATCH_LAPTOP_NAME:-oranpear}"
+
+NOTIFY="${LINKWATCH_NOTIFY_CMD:-$HOME/.files/dsh/bin/lib/notify.sh}"
+LOGDIR="${LINKWATCH_LOGDIR:-$HOME/.dsh/logs}"
+LOG="$LOGDIR/laptop-link-watch.log"
+STATE="${LINKWATCH_STATE:-$HOME/.dsh/laptop-link-state}"
+TIER_ENV="${LINKWATCH_TIER_ENV:-$HOME/.hindsight/profiles/coding-agent.env}"
+
+LAPTOP_CMD="${LINKWATCH_LAPTOP_CMD:-}"           # 0=端点应答；非 0=不通（测试注入）
+PEER_CMD="${LINKWATCH_PEER_CMD:-}"
+EASYTIER_CMD="${LINKWATCH_EASYTIER_CMD:-}"       # 输出 pid（可为空）
+
+FAIL_CONFIRM="${LINKWATCH_FAIL_CONFIRM:-3}"      # 连续 N 拍不通 → 判中断
+ESCALATE_SECS="${LINKWATCH_ESCALATE_SECS:-1800}" # Mac 侧故障持续多久 → 升级 critical
+NC_TIMEOUT="${LINKWATCH_NC_TIMEOUT:-5}"
+CURL_TIMEOUT="${LINKWATCH_CURL_TIMEOUT:-5}"
+EASYTIER_LOG="${LINKWATCH_EASYTIER_LOG:-/tmp/easytier.log}"
+RESTART_HINT='osascript -e '"'"'do shell script "/bin/launchctl kickstart -k system/com.easytier.daemon" with administrator privileges'"'"''
+
+mkdir -p "$LOGDIR" 2>/dev/null
+log(){ echo "[$(date -r "$NOW" '+%F %T')] $*" >> "$LOG"; }
+nlog(){ local lvl="$1" title="$2" msg="$3"; shift 3
+  [ -x "$NOTIFY" ] || return 0
+  "$NOTIFY" "$lvl" "$title" "$msg" --component laptop-link "$@" >>"$LOG" 2>&1 || true; }
+
+# ---------- 状态文件（整份读写，键固定） ----------
+f_state=""; f_fail="0"; f_ok="0"; f_down_since=""; f_esc="0"; f_attr=""; f_last_up=""
+st_load(){ [ -f "$STATE" ] || return 0
+  f_state=$(awk -F= '$1=="state"{print $2; exit}' "$STATE")
+  f_fail=$(awk -F= '$1=="fail_streak"{print $2; exit}' "$STATE")
+  f_ok=$(awk -F= '$1=="ok_streak"{print $2; exit}' "$STATE")
+  f_down_since=$(awk -F= '$1=="down_since"{print $2; exit}' "$STATE")
+  f_esc=$(awk -F= '$1=="escalated"{print $2; exit}' "$STATE")
+  f_attr=$(awk -F= '$1=="last_attr"{print $2; exit}' "$STATE")
+  f_last_up=$(awk -F= '$1=="last_up"{print $2; exit}' "$STATE"); }
+st_save(){ mkdir -p "$(dirname "$STATE")" 2>/dev/null
+  { echo "state=${f_state:-init}"; echo "fail_streak=${f_fail:-0}"; echo "ok_streak=${f_ok:-0}"
+    echo "down_since=${f_down_since:-}"; echo "escalated=${f_esc:-0}"
+    echo "last_attr=${f_attr:-}"; echo "last_up=${f_last_up:-}"; } > "$STATE"; }
+num(){ case "$1" in ''|*[!0-9]*) echo "${2:-0}";; *) echo "$1";; esac; }
+
+fmt_dur(){ local s; s=$(num "$1" -1); [ "$s" -lt 0 ] && { echo "未知"; return; }
+  if [ "$s" -lt 60 ]; then echo "${s} 秒"; elif [ "$s" -lt 3600 ]; then echo "$((s/60)) 分 $((s%60)) 秒"
+  else echo "$((s/3600)) 小时 $(((s%3600)/60)) 分"; fi; }
+hm(){ date -r "$(num "$1" "$NOW")" '+%H:%M' 2>/dev/null; }
+
+# ---------- 探针 ----------
+tcp_ok(){ nc -z -G "$NC_TIMEOUT" -w "$NC_TIMEOUT" "$1" "$2" >/dev/null 2>&1; }
+laptop_http_ok(){ [ -n "$LAPTOP_CMD" ] && { "$LAPTOP_CMD" >/dev/null 2>&1; return $?; }
+  curl -fs -m "$CURL_TIMEOUT" -o /dev/null "http://$LAPTOP_IP:$OLLAMA_PORT/api/version" 2>/dev/null; }
+peer_ok(){ [ -n "$PEER_CMD" ] && { "$PEER_CMD" >/dev/null 2>&1; return $?; }; tcp_ok "$PEER_IP" "$PEER_PORT"; }
+easytier_pid(){ if [ -n "$EASYTIER_CMD" ]; then "$EASYTIER_CMD" 2>/dev/null | head -1
+  else pgrep -f 'easytier-core' 2>/dev/null | head -1; fi; }
+laptop_models(){ [ -n "$LAPTOP_CMD" ] && { echo "（测试注入）"; return; }
+  local m="" x
+  for x in $(curl -fs -m "$CURL_TIMEOUT" "http://$LAPTOP_IP:$OLLAMA_PORT/api/tags" 2>/dev/null \
+    | grep -o '"name":"[^"]*"' | cut -d'"' -f4); do m="${m}${m:+, }${x}"; done
+  echo "${m:-（模型表未取到）}"; }
+tier_info(){ local t m u
+  t=$(grep -E '^HINDSIGHT_ROUTE_TIER=' "$TIER_ENV" 2>/dev/null | head -1 | cut -d= -f2)
+  m=$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$TIER_ENV" 2>/dev/null | head -1 | cut -d= -f2)
+  u=$(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$TIER_ENV" 2>/dev/null | head -1 | cut -d= -f2)
+  echo "${t:-未知}|${m:-未知}|${u:-未知}"; }
+tier_label(){ case "$1" in day) echo "白天档（算力源=游戏本）";; night) echo "夜间档（算力源=游戏本，降噪限频）"
+  ;; mac) echo "本机 Mac 兜底档（算力源=本机 qwen3-4b-16k）";; *) echo "未知档";; esac; }
+attr_label(){ case "$1" in mac|mac_noproc) echo "Mac 侧叠加网故障（EasyTier 卡死 / 未运行，已重启）"
+  ;; laptop) echo "游戏本自身离线（已回线）" ;; *) echo "未记录" ;; esac; }
+et_log_tail(){ [ "$EASYTIER_LOG" = "-" ] && { echo "（未读）"; return; }
+  local t; t=$(tail -1 "$EASYTIER_LOG" 2>/dev/null | tr -d '\r' | cut -c1-160)
+  echo "${t:-（读不到 /tmp/easytier.log）}"; }
+
+# ---------- 播报 ----------
+alert_mac_fault(){ local pid="$1" pe="$2" tier
+  tier=$(tier_info | cut -d'|' -f1)
+  nlog alert "⚠️ Mac 侧叠加网故障（EasyTier 疑似卡死）" \
+    "游戏本与另一台叠加网节点同时不可达 ⇒ 断的是 Mac 这侧，不是游戏本离线；本地算力已落本机兜底" \
+    --persona kagemusha \
+    --points "easytier-core pid=${pid:-（未运行）}；ubuntu 节点($PEER_IP:$PEER_PORT)=$( [ "$pe" = 1 ] && echo 通 || echo 不通 )；hindsight 档位=$tier（$(tier_label "$tier")）；/tmp/easytier.log 末行：$(et_log_tail)" \
+    --cause "EasyTier 进程可能卡死（2026-09-27 08:35 那次：进程活着、0% CPU、13 分钟零日志、重连计数冻结在 1428）" \
+    --advice "重启一条命令即可（会弹管理员授权框）：${RESTART_HINT}" ; }
+
+escalate_mac_fault(){ local pid="$1" dur="$2"
+  nlog critical "🔴 Mac 侧叠加网仍未恢复" \
+    "Mac 这侧断网已持续 ${dur}，本地算力一直跑本机兜底（游戏本算力用不上）" \
+    --persona kagemusha \
+    --points "easytier-core pid=${pid:-（未运行）}；见 ~/.dsh/logs/laptop-link-watch.log；先前那条 alert 里的重启命令可直接粘到终端" \
+    --cause "Mac 侧叠加网故障持续未恢复（多为 EasyTier 卡死且无自动重启）" \
+    --advice "执行：${RESTART_HINT}" ; }
+
+announce_recovery(){ local dur="$1" pid="$2" pe="$3" ds="$4"
+  local ti tier model url label why
+  ti=$(tier_info); tier=$(echo "$ti" | cut -d'|' -f1); model=$(echo "$ti" | cut -d'|' -f2); url=$(echo "$ti" | cut -d'|' -f3)
+  label=$(tier_label "$tier")
+  why=$(attr_label "$f_attr")
+  local src
+  if [ "$tier" = mac ]; then
+    src="游戏本链路已就绪，但 hindsight 仍在【本机 Mac 兜底】（${model}）—— route.sh 下一拍会按窗口/显存判定切回游戏本"
+  else
+    src="算力源：游戏本 ${model} @ ${url}"
+  fi
+  nlog alert "✅ 本地算力已启动" \
+    "与游戏本 ${LAPTOP_NAME}（${LAPTOP_IP}:${OLLAMA_PORT}）通信恢复 —— ${src}" \
+    --persona anna \
+    --points "中断 ${dur}（$(hm "$ds") → $(hm "$NOW")）；上次中断归因：${why}；当前档位：${tier} = ${label}；游戏本可用模型：$(laptop_models)；easytier-core pid=${pid:-（未运行）}；另一叠加网节点($PEER_IP:$PEER_PORT)=$( [ "$pe" = 1 ] && echo 通 || echo 不通 )" \
+    --cause "叠加网与游戏本 ollama 端点（/api/version）重新应答" \
+    --advice "无需操作；若长时间仍走本机兜底，看 ~/.dsh/hindsight-route.log 的档位判定" ; }
+
+# ---------- status ----------
+do_status(){ st_load
+  local pid pe host up=0 ti
+  pid=$(easytier_pid); peer_ok && pe=1 || pe=0
+  if laptop_http_ok; then up=1; fi; tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1 || host=0
+  ti=$(tier_info)
+  echo "游戏本端点 ${LAPTOP_IP}:${OLLAMA_PORT}: $( [ "$up" = 1 ] && echo 应答 || echo 不通 )（TCP 层：$( [ "$host" = 1 ] && echo 通 || echo 不通 )）"
+  echo "另一叠加网节点 ${PEER_IP}:${PEER_PORT}: $( [ "$pe" = 1 ] && echo 通 || echo 不通 )"
+  echo "easytier-core pid: ${pid:-NONE}"
+  echo "看门状态: ${f_state:-init}（连续失败 ${f_fail:-0} / 连续成功 ${f_ok:-0}）$( [ -n "$f_down_since" ] && echo "，中断始于 $(hm "$f_down_since")（$(fmt_dur $((NOW - $(num "$f_down_since" "$NOW") )))）" )"
+  echo "上次中断归因: ${f_attr:-（无）}"
+  echo "hindsight 档位: $(echo "$ti" | cut -d'|' -f1) = $(tier_label "$(echo "$ti" | cut -d'|' -f1)")｜模型 $(echo "$ti" | cut -d'|' -f2) @ $(echo "$ti" | cut -d'|' -f3)"
+  echo "游戏本可用模型: $(laptop_models)"; }
+
+# ---------- tick ----------
+do_tick(){ st_load
+  local pid pe up=0 host=0 prev esc ds dur attr
+  pid=$(easytier_pid); peer_ok && pe=1 || pe=0
+  if laptop_http_ok; then up=1; host=1; else tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1; fi
+  prev="${f_state:-init}"; f_fail=$(num "$f_fail" 0); f_ok=$(num "$f_ok" 0); esc=$(num "$f_esc" 0)
+  ds="$f_down_since"
+
+  if [ "$up" = 1 ]; then
+    f_ok=$((f_ok + 1))
+    if [ "$prev" = down ]; then
+      announce_recovery "$(fmt_dur $((NOW - $(num "$ds" "$NOW"))))" "$pid" "$pe" "$ds"
+      log "链路恢复：游戏本应答（中断 $(fmt_dur $((NOW - $(num "$ds" "$NOW"))))，归因 ${f_attr:-未知}）→ 已播报「本地算力已启动」"
+      ds=""; esc=0; f_attr=""
+    else
+      log "链路正常：游戏本应答（连续 ${f_ok} 拍）"
+    fi
+    f_state=up; f_fail=0; f_last_up="$NOW"
+  else
+    f_fail=$((f_fail + 1)); f_ok=0
+    if [ "$prev" != down ] && [ "$f_fail" -ge "$FAIL_CONFIRM" ]; then
+      f_state=down; ds="$NOW"; esc=0
+      attr=laptop
+      [ "$host" = 0 ] && { [ "$pe" = 1 ] && attr=laptop || attr=mac; }
+      [ "$host" = 1 ] && attr=laptop
+      [ -z "$pid" ] && attr=mac_noproc
+      f_attr="$attr"
+      if [ "$attr" = mac ] || [ "$attr" = mac_noproc ]; then
+        alert_mac_fault "$pid" "$pe"
+        log "⚠️ 判为 Mac 侧叠加网故障（attr=$attr，host=$host，peer=$pe）→ 已 alert"
+      else
+        log "游戏本不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host）→ 只记日志（route.sh/cloud-notice 已有播报）"
+      fi
+    elif [ "$prev" = down ]; then
+      if [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ -n "$ds" ] && [ $((NOW - $(num "$ds" "$NOW"))) -ge "$ESCALATE_SECS" ]; then
+        escalate_mac_fault "$pid" "$(fmt_dur $((NOW - $(num "$ds" "$NOW"))))"; esc=1
+        log "🔴 Mac 侧故障已持续 $(fmt_dur $((NOW - $(num "$ds" "$NOW")))) → 升级 critical"
+      else
+        log "仍不通（第 ${f_fail} 拍失败，归因 ${f_attr:-未知}）"
+      fi
+    else
+      log "探不通（第 ${f_fail}/${FAIL_CONFIRM} 拍，host=$host，peer=$pe，pid=${pid:-NONE}）"
+    fi
+  fi
+  f_down_since="$ds"; f_esc="$esc"; st_save; }
+
+case "$MODE" in
+  tick) do_tick ;;
+  status) do_status ;;
+  *) echo "用法: laptop-link-watch.sh [tick|status]（tick 为默认，由 launchd 每 60s 调用）" >&2; exit 2 ;;
+esac
