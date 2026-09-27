@@ -1,16 +1,21 @@
 /**
- * data-monitor 网页网关（Worker 名 `gateway`）—— 把 ubuntu 上的内网页面经 Cloudflare Workers VPC 暴露给访客。
+ * data-monitor 网页网关（Worker 名 `gateway`）
  * 入口：https://gateway.data-monitor.workers.dev （账号 workers.dev 子域 = data-monitor，2026-09-27 先生设）
- * 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ 本 Worker 不叫 ecas-gateway；
- *       当前在 `/` 挂载 ECAS「浓度计实时监测」页面，后续新增网页按路径追加白名单（或另建 `<页名>.data-monitor.workers.dev`）。
+ * 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ Worker 名 `gateway`；后续新增网页挂在本网关路径下，
+ *       一次登录即可服务所有网页（账户层在网关，不在各网页）。
  *
- * 职责只有两件：
- *   ① 严格的 路径 + 方法 白名单（访客只能碰这个应用自己的静态资源与 API）；
- *   ② 把请求原样中继到 VPC Service `ecas-api`（Host 10.10.10.11:18080，经 outbound-only 隧道，
- *      ubuntu 侧不开任何入站端口）。
+ * 职责：
+ *   ① 账户层：网关自持账户（KV `ACCOUNTS`）+ HMAC-SHA256 签名 cookie 会话（7 天，改密即失效）。
+ *      未登录一律拦在门口：网页 → 302 /login，API/WS → 401 JSON。
+ *   ② 凭据不外发：浏览器 localStorage 里只有占位符 `ecas_token=account-session`（HTML 注入），
+ *      真实后端令牌由本 Worker 转发时注入（HTTP 的 Authorization + WS 的 ?token=）⇒ 令牌不再随页面下发。
+ *   ③ 严格的 路径+方法 白名单，其余 403。
+ *   ④ 原样中继到 VPC Service `ecas-api`（10.10.10.11:18080，outbound-only 隧道，ubuntu 不开入站端口）。
  *
- * 本 Worker 不做鉴权：ECAS 自身的 Bearer 令牌闸门照旧生效（令牌只存在访客浏览器里）。
- * 因此本文件里没有任何凭据，也不得写入任何凭据。
+ * 密钥只来自 wrangler secret（env.SESSION_SECRET / env.ECAS_TOKEN）；本文件不得写入任何凭据。
+ * KV 记录：key `acct:<用户名小写>` → {username, role:'admin'|'user', algo:'pbkdf2-sha256', iter,
+ *   salt(b64url), hash(b64url), created, must_change:bool, disabled:bool, se:int}
+ *   se = 会话世代：改密/重置 +1 ⇒ 该账户此前发出的 cookie 全部立即失效。
  */
 
 // 静态资源：精确路径
@@ -27,7 +32,7 @@ const STATIC_EXT = new Set([
 // 应用 API 精确白名单：路径 -> 允许的方法
 const API_ROUTES = new Map([
   ['/healthz',            ['GET', 'HEAD']],
-  ['/api/auth',           ['GET', 'HEAD', 'POST']],   // 值守门状态（无令牌）
+  ['/api/auth',           ['GET', 'HEAD', 'POST']],   // 值守门状态
   ['/api/health',         ['GET', 'HEAD']],
   ['/api/params',         ['GET', 'HEAD']],
   ['/api/summary',        ['GET', 'HEAD']],
@@ -44,17 +49,304 @@ const HOP_BY_HOP = new Set([
   'te', 'trailer', 'transfer-encoding',
 ]);
 
-const MAX_AUDIENCE_NOTE = 'noindex';
+/* ============================ 账户层常量 ============================ */
 
+const SESSION_COOKIE = 'dm_session';
+const SESSION_TTL = 7 * 24 * 3600;                  // 秒
+const PLACEHOLDER = 'account-session';              // 前端 /^[\x20-\x7e]*$/ 判据下算“有效令牌”
+const PBKDF2_ITER = 100000;                         // 记录进 KV(iter)，将来可升级而不破坏旧记录
+const LOGIN_MAX_FAIL = 10;
+const LOGIN_WINDOW = 15 * 60;                       // 秒
+const USER_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+const MIN_PW = 8;
+const LOCAL_POST = new Set(['/login', '/logout', '/password', '/admin/accounts']);
+
+/* ============================ 基础工具 ============================ */
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function b64u(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let s = '';
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function unb64u(str) {
+  const s = atob(String(str).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function eqConst(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function hmac(secret, msg) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64u(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
+}
+async function pbkdf2(password, saltB64, iter) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: unb64u(saltB64), iterations: iter, hash: 'SHA-256' }, key, 256);
+  return b64u(bits);
+}
+
+function secHeaders(extra) {
+  return Object.assign({
+    'x-robots-tag': 'noindex, nofollow',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+  }, extra || {});
+}
 function json(status, body) {
   return new Response(JSON.stringify(body) + '\n', {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'x-robots-tag': MAX_AUDIENCE_NOTE },
+    headers: secHeaders({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }),
+  });
+}
+function html(body, status = 200, extra) {
+  return new Response(body, {
+    status,
+    headers: secHeaders(Object.assign({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, extra || {})),
+  });
+}
+function redirect(location, extra) {
+  return new Response(null, {
+    status: 302,
+    headers: secHeaders(Object.assign({ location, 'cache-control': 'no-store' }, extra || {})),
   });
 }
 
+/* ============================ 账户存取 ============================ */
+
+const acctKey = (u) => 'acct:' + String(u || '').trim().toLowerCase();
+
+async function getAccount(env, u) {
+  try { return await env.ACCOUNTS.get(acctKey(u), 'json'); } catch { return null; }
+}
+async function putAccount(env, acc) {
+  await env.ACCOUNTS.put(acctKey(acc.username), JSON.stringify(acc));
+}
+async function listAccounts(env) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.ACCOUNTS.list({ prefix: 'acct:', cursor });
+    for (const k of page.keys) {
+      const v = await env.ACCOUNTS.get(k.name, 'json');
+      if (v && v.username) out.push(v);
+    }
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+  return out.sort((a, b) => (a.username < b.username ? -1 : 1));
+}
+async function makeAccount(username, password, role, mustChange) {
+  const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
+  return {
+    username, role: role === 'admin' ? 'admin' : 'user', algo: 'pbkdf2-sha256', iter: PBKDF2_ITER,
+    salt, hash: await pbkdf2(password, salt, PBKDF2_ITER),
+    created: new Date().toISOString(), must_change: !!mustChange, disabled: false, se: 1,
+  };
+}
+async function checkPassword(acc, password) {
+  if (!acc || !acc.salt || !acc.hash) return false;
+  const h = await pbkdf2(password, acc.salt, acc.iter || PBKDF2_ITER);
+  return eqConst(h, acc.hash);
+}
+
+/* ============================ 会话 ============================ */
+
+function readCookie(request, name) {
+  const raw = request.headers.get('cookie') || '';
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+function cookieHeader(value, maxAge) {
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+async function makeSession(env, acc) {
+  const payload = { u: acc.username, se: acc.se || 0, exp: Math.floor(Date.now() / 1000) + SESSION_TTL };
+  const p = b64u(enc.encode(JSON.stringify(payload)));
+  return p + '.' + (await hmac(env.SESSION_SECRET, p));
+}
+async function verifySession(request, env) {
+  const raw = readCookie(request, SESSION_COOKIE);
+  if (!raw) return null;
+  const dot = raw.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const p = raw.slice(0, dot);
+  if (!eqConst(await hmac(env.SESSION_SECRET, p), raw.slice(dot + 1))) return null;
+  let payload;
+  try { payload = JSON.parse(dec.decode(unb64u(p))); } catch { return null; }
+  if (!payload || typeof payload.u !== 'string' || !payload.exp) return null;
+  if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+  const acc = await getAccount(env, payload.u);
+  if (!acc || acc.disabled) return null;
+  if ((acc.se || 0) !== (payload.se || 0)) return null;   // 改密/重置后旧 cookie 立即失效
+  return acc;
+}
+
+/* ============================ 登录限速 ============================ */
+
+async function rlLoad(env, ip) {
+  const v = await env.ACCOUNTS.get('rl:' + ip, 'json');
+  if (!v || !v.exp || v.exp < Date.now()) return { n: 0, exp: Date.now() + LOGIN_WINDOW * 1000 };
+  return v;
+}
+async function rlBump(env, ip, v) {
+  v.n = (v.n || 0) + 1;
+  await env.ACCOUNTS.put('rl:' + ip, JSON.stringify(v), { expirationTtl: LOGIN_WINDOW });
+}
+
+/* ============================ 页面 ============================ */
+
+const CSS = `
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f14;color:#e6edf3;
+ font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.card{width:100%;max-width:380px;margin:24px;padding:26px 24px;border-radius:14px;background:#131a22;border:1px solid #22303c;box-shadow:0 12px 34px rgba(0,0,0,.4)}
+.card.wide{max-width:820px;align-self:flex-start}
+h1{margin:0 0 4px;font-size:19px;font-weight:600}
+h2{margin:22px 0 6px;font-size:15px;font-weight:600;color:#c7d3e0}
+p.sub{margin:0 0 16px;font-size:13px;color:#8b9bab}
+label{display:block;margin:12px 0 6px;font-size:13px;color:#9fb0c0}
+input,select{width:100%;padding:10px 12px;border-radius:9px;border:1px solid #2b3b49;background:#0e151c;color:#e6edf3;font-size:15px}
+input:focus,select:focus{outline:none;border-color:#3b82f6}
+button{margin-top:16px;width:100%;padding:11px;border:0;border-radius:9px;background:#3b82f6;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+button:hover{background:#2f6fd0}
+button.ghost{background:#1c2733;color:#c7d3e0;font-weight:500}
+button.ghost:hover{background:#25333f}
+button.mini{padding:5px 9px;font-size:12px;width:auto;margin:0 6px 0 0;display:inline-block}
+.msg{margin:0 0 14px;padding:9px 12px;border-radius:8px;font-size:13px}
+.msg.err{background:#3a1d1f;color:#ffb4b4;border:1px solid #6b2b2f}
+.msg.ok{background:#16302a;color:#9ae6c4;border:1px solid #22634f}
+.msg.warn{background:#3a301d;color:#ffd7a1;border:1px solid #6b5327}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid #22303c;vertical-align:middle}
+th{color:#8b9bab;font-weight:500}
+.foot{margin-top:16px;font-size:12px;color:#6b7d8d;text-align:center}
+.row{display:flex;gap:12px}.row>div{flex:1}
+.hd{display:flex;align-items:baseline;justify-content:space-between}
+.hd form{margin:0}.hd button{margin:0;width:auto;padding:7px 12px;font-size:13px}
+a{color:#7cb0f0}
+`;
+
+function pageHead(title) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+<meta name="robots" content="noindex,nofollow"><link rel="icon" href="/favicon.svg"><style>${CSS}</style></head><body>`;
+}
+
+function pageLogin(msg, type = 'err') {
+  return pageHead('登录 · data-monitor') + `
+<form class="card" method="post" action="/login">
+  <h1>data-monitor 网关</h1>
+  <p class="sub">登录后可访问监控网页</p>
+  ${msg ? `<p class="msg ${type}">${esc(msg)}</p>` : ''}
+  <label for="u">用户名</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="off" autocorrect="off" required autofocus>
+  <label for="p">口令</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">登录</button>
+  <p class="foot">账户由管理员在网关侧创建</p>
+</form></body></html>`;
+}
+
+function pagePassword(acc, msg, type = 'err') {
+  return pageHead('修改口令 · data-monitor') + `
+<form class="card" method="post" action="/password">
+  <h1>修改口令</h1>
+  <p class="sub">当前账户：<b>${esc(acc.username)}</b></p>
+  ${acc.must_change ? '<p class="msg warn">这条口令曾在对话中明文出现过，必须先改成新口令才能使用监控网页。</p>' : ''}
+  ${msg ? `<p class="msg ${type}">${esc(msg)}</p>` : ''}
+  <label for="o">当前口令</label>
+  <input id="o" name="old" type="password" autocomplete="current-password" required autofocus>
+  <div class="row">
+    <div><label for="n">新口令（≥${MIN_PW} 字符）</label>
+      <input id="n" name="new" type="password" autocomplete="new-password" required></div>
+    <div><label for="c">再输一遍</label>
+      <input id="c" name="confirm" type="password" autocomplete="new-password" required></div>
+  </div>
+  <button type="submit">保存并进入</button>
+</form>
+<form class="card" method="post" action="/logout" style="margin-top:-6px">
+  <button class="ghost" type="submit">退出登录</button>
+</form></body></html>`;
+}
+
+function pageAdmin(me, accounts, msg, type = 'ok') {
+  const rows = accounts.map((a) => `<tr>
+    <td><b>${esc(a.username)}</b>${a.username === me.username ? ' <span style="color:#6b7d8d">（我）</span>' : ''}</td>
+    <td>${a.role === 'admin' ? '管理员' : '普通'}</td>
+    <td>${a.disabled ? '<span style="color:#ffb4b4">已停用</span>' : (a.must_change ? '<span style="color:#ffd7a1">待改密</span>' : '正常')}</td>
+    <td>${esc((a.created || '').slice(0, 10))}</td>
+    <td><form method="post" action="/admin/accounts">
+      <input type="hidden" name="username" value="${esc(a.username)}">
+      <button class="mini ghost" name="action" value="${a.disabled ? 'enable' : 'disable'}">${a.disabled ? '启用' : '停用'}</button>
+      <button class="mini ghost" name="action" value="force_change">强制改密</button>
+      ${a.username === me.username ? '' : '<button class="mini ghost" name="action" value="delete">删除</button>'}
+    </form></td></tr>`).join('');
+
+  return pageHead('账户管理 · data-monitor') + `
+<div class="card wide">
+  <div class="hd"><h1>账户管理</h1>
+    <form method="post" action="/logout"><button class="ghost" type="submit">退出登录</button></form>
+  </div>
+  <p class="sub">当前登录：<b>${esc(me.username)}</b>（管理员）· <a href="/">进入监控网页</a></p>
+  ${msg ? `<p class="msg ${type}">${esc(msg)}</p>` : ''}
+  <table><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>操作</th></tr></thead>
+  <tbody>${rows || '<tr><td colspan="5" style="color:#8b9bab">还没有账户</td></tr>'}</tbody></table>
+
+  <h2>新建账户</h2>
+  <form method="post" action="/admin/accounts">
+    <input type="hidden" name="action" value="create">
+    <div class="row">
+      <div><label for="nu">用户名（小写字母/数字/._-）</label>
+        <input id="nu" name="username" autocapitalize="off" autocorrect="off" required></div>
+      <div><label for="np">初始口令（≥${MIN_PW} 字符）</label>
+        <input id="np" name="password" type="password" autocomplete="new-password" required></div>
+    </div>
+    <div class="row">
+      <div><label for="nr">角色</label>
+        <select id="nr" name="role"><option value="user">普通</option><option value="admin">管理员</option></select></div>
+      <div><label for="nm">首次登录强制改密</label>
+        <select id="nm" name="must_change"><option value="1">是</option><option value="0">否</option></select></div>
+    </div>
+    <button type="submit">创建账户</button>
+  </form>
+
+  <h2>重置口令</h2>
+  <form method="post" action="/admin/accounts">
+    <input type="hidden" name="action" value="reset">
+    <div class="row">
+      <div><label for="ru">用户名</label><input id="ru" name="username" autocapitalize="off" required></div>
+      <div><label for="rp">新口令（≥${MIN_PW} 字符）</label>
+        <input id="rp" name="password" type="password" autocomplete="new-password" required></div>
+    </div>
+    <button type="submit">重置并强制改密</button>
+  </form>
+  <p class="foot">改密 / 重置 / 停用会让该账户已发出的登录 cookie 立即失效</p>
+</div></body></html>`;
+}
+
+const FAVICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0e151c"/><path d="M5 21l4-9 4 6 3-4 3 7 4-11 4 11" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+/* ============================ 转发白名单 ============================ */
+
 function allowedByPolicy(path, method, isWs) {
-  if (method === 'OPTIONS') return true;                      // 预检，无副作用
   const api = API_ROUTES.get(path);
   if (api) return api.includes(isWs ? 'GET' : method);
   if (method !== 'GET' && method !== 'HEAD') return false;    // 静态资源只读
@@ -63,6 +355,14 @@ function allowedByPolicy(path, method, isWs) {
   const dot = path.lastIndexOf('.');
   return dot > path.lastIndexOf('/') && STATIC_EXT.has(path.slice(dot).toLowerCase());
 }
+
+// 前端把令牌存在 localStorage.ecas_token；这里预置占位符 ⇒ 前端照常发请求，真实令牌由网关注入
+function injectPlaceholder(body) {
+  const tag = `<script>try{localStorage.setItem("ecas_token",${JSON.stringify(PLACEHOLDER)})}catch(e){}</script>`;
+  return /<\/head>/i.test(body) ? body.replace(/<\/head>/i, tag + '</head>') : tag + body;
+}
+
+/* ============================ 入口 ============================ */
 
 export default {
   async fetch(request, env) {
@@ -80,7 +380,154 @@ export default {
 
     const method = request.method.toUpperCase();
     const isWs = (request.headers.get('upgrade') || '').toLowerCase() === 'websocket';
+    const accept = request.headers.get('accept') || '';
+    const wantsHtml = accept.includes('text/html');
+    const ip = request.headers.get('cf-connecting-ip') || '0.0.0.0';
 
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: secHeaders({ allow: 'GET, HEAD, POST, PUT, DELETE, OPTIONS' }) });
+    }
+    if (path === '/healthz') return json(200, { ok: true, gateway: 'gateway', ts: new Date().toISOString() });
+    if (path === '/favicon.svg') {
+      return new Response(FAVICON, { status: 200, headers: secHeaders({ 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' }) });
+    }
+
+    // 表单 POST 的 CSRF 兜底：同源校验（浏览器发起的表单 POST 必带 Origin）
+    if (method === 'POST' && LOCAL_POST.has(path)) {
+      const o = request.headers.get('origin');
+      if (o && o !== url.origin) return json(403, { error: 'bad origin' });
+    }
+
+    /* ---------- 公开：登录 ---------- */
+    if (path === '/login') {
+      const cur = await verifySession(request, env);
+      if (method === 'GET' || method === 'HEAD') {
+        if (cur) return redirect(cur.must_change ? '/password' : '/');
+        return html(pageLogin(url.searchParams.get('m') || ''));
+      }
+      if (method !== 'POST') return json(405, { error: 'method not allowed' });
+
+      const rl = await rlLoad(env, ip);
+      if (rl.n >= LOGIN_MAX_FAIL) return html(pageLogin('失败次数过多，请 15 分钟后再试'), 429);
+
+      const form = await request.formData();
+      const username = String(form.get('username') || '').trim().toLowerCase();
+      const password = String(form.get('password') || '');
+      const acc = await getAccount(env, username);
+      if (!acc || acc.disabled || !(await checkPassword(acc, password))) {
+        await rlBump(env, ip, rl);
+        return html(pageLogin('用户名或口令不正确'), 401);
+      }
+      try { await env.ACCOUNTS.delete('rl:' + ip); } catch { /* 限速键过期即等价 */ }
+      const cookie = cookieHeader(await makeSession(env, acc), SESSION_TTL);
+      return redirect(acc.must_change ? '/password' : '/', { 'set-cookie': cookie });
+    }
+
+    if (path === '/logout') {
+      if (method !== 'POST' && method !== 'GET') return json(405, { error: 'method not allowed' });
+      return redirect('/login', { 'set-cookie': cookieHeader('x', 0) });
+    }
+
+    /* ---------- 以下都需要会话 ---------- */
+    const sess = await verifySession(request, env);
+    if (!sess) {
+      if (isWs || !wantsHtml) return json(401, { error: 'unauthorized', login: '/login' });
+      return redirect('/login');
+    }
+
+    if (path === '/api/session') {
+      if (method !== 'GET') return json(405, { error: 'method not allowed' });
+      return json(200, { user: sess.username, role: sess.role, must_change: !!sess.must_change });
+    }
+
+    if (path === '/password') {
+      if (method === 'GET' || method === 'HEAD') return html(pagePassword(sess, ''));
+      if (method !== 'POST') return json(405, { error: 'method not allowed' });
+      const form = await request.formData();
+      const oldPw = String(form.get('old') || '');
+      const newPw = String(form.get('new') || '');
+      const confirm = String(form.get('confirm') || '');
+      if (!(await checkPassword(sess, oldPw))) return html(pagePassword(sess, '当前口令不正确'), 401);
+      if (newPw.length < MIN_PW) return html(pagePassword(sess, `新口令至少 ${MIN_PW} 个字符`), 400);
+      if (newPw !== confirm) return html(pagePassword(sess, '两次输入的新口令不一致'), 400);
+      if (newPw === oldPw) return html(pagePassword(sess, '新口令不能与当前口令相同'), 400);
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
+      const updated = Object.assign({}, sess, {
+        salt, hash: await pbkdf2(newPw, salt, PBKDF2_ITER), iter: PBKDF2_ITER,
+        must_change: false, se: (sess.se || 0) + 1,
+      });
+      await putAccount(env, updated);
+      return redirect('/', { 'set-cookie': cookieHeader(await makeSession(env, updated), SESSION_TTL) });
+    }
+
+    /* ---------- 账户管理（仅管理员） ---------- */
+    if (path === '/admin' || path === '/admin/accounts') {
+      if (sess.role !== 'admin') return json(403, { error: 'admin only' });
+      const all = await listAccounts(env);
+
+      if (path === '/admin' && (method === 'GET' || method === 'HEAD')) {
+        return html(pageAdmin(sess, all, url.searchParams.get('m') || ''));
+      }
+      if (path !== '/admin/accounts' || method !== 'POST') return json(405, { error: 'method not allowed' });
+
+      const form = await request.formData();
+      const action = String(form.get('action') || '');
+      const username = String(form.get('username') || '').trim().toLowerCase();
+      const target = await getAccount(env, username);
+
+      if (action === 'create') {
+        const password = String(form.get('password') || '');
+        const role = String(form.get('role') || 'user');
+        const mustChange = String(form.get('must_change') || '0') === '1';
+        if (!USER_RE.test(username)) return html(pageAdmin(sess, all, '用户名不合法：2–32 位小写字母/数字/._-，须以字母或数字开头', 'err'), 400);
+        if (target) return html(pageAdmin(sess, all, `账户 ${username} 已存在`, 'err'), 409);
+        if (password.length < MIN_PW) return html(pageAdmin(sess, all, `初始口令至少 ${MIN_PW} 个字符`, 'err'), 400);
+        await putAccount(env, await makeAccount(username, password, role, mustChange));
+        return redirect('/admin?m=' + encodeURIComponent(`已创建账户 ${username}`));
+      }
+
+      if (!target) return html(pageAdmin(sess, all, `账户 ${username} 不存在`, 'err'), 404);
+      if (username === sess.username && (action === 'disable' || action === 'delete')) {
+        return html(pageAdmin(sess, all, '不能停用或删除自己正在使用的账户', 'err'), 400);
+      }
+
+      if (action === 'disable' || action === 'enable') {
+        target.disabled = action === 'disable';
+        if (target.disabled) target.se = (target.se || 0) + 1;     // 停用同时踢掉既有会话
+        await putAccount(env, target);
+        return redirect('/admin?m=' + encodeURIComponent(`已${target.disabled ? '停用' : '启用'} ${username}`));
+      }
+      if (action === 'force_change') {
+        target.must_change = true;
+        await putAccount(env, target);
+        return redirect('/admin?m=' + encodeURIComponent(`${username} 下次登录须改密`));
+      }
+      if (action === 'reset') {
+        const password = String(form.get('password') || '');
+        if (password.length < MIN_PW) return html(pageAdmin(sess, all, `新口令至少 ${MIN_PW} 个字符`, 'err'), 400);
+        const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
+        target.salt = salt;
+        target.hash = await pbkdf2(password, salt, PBKDF2_ITER);
+        target.iter = PBKDF2_ITER;
+        target.must_change = true;
+        target.se = (target.se || 0) + 1;
+        await putAccount(env, target);
+        return redirect('/admin?m=' + encodeURIComponent(`已重置 ${username} 的口令`));
+      }
+      if (action === 'delete') {
+        await env.ACCOUNTS.delete(acctKey(username));
+        return redirect('/admin?m=' + encodeURIComponent(`已删除账户 ${username}`));
+      }
+      return json(400, { error: 'unknown action' });
+    }
+
+    /* ---------- 首次登录强制改密：其余路径一律挡住 ---------- */
+    if (sess.must_change) {
+      if (isWs || !wantsHtml) return json(403, { error: 'must change password', password_url: '/password' });
+      return redirect('/password');
+    }
+
+    /* ---------- 转发到 ECAS（白名单 + 令牌注入） ---------- */
     if (!allowedByPolicy(path, method, isWs)) {
       return json(403, { error: 'not allowed', path, method });
     }
@@ -89,13 +536,12 @@ export default {
     for (const [key, value] of request.headers) {
       const k = key.toLowerCase();
       if (k === 'host' || k.startsWith('cf-') || k.startsWith('x-forwarded-')) continue;
-      // WebSocket 升级必须保留 `connection: Upgrade`；其余情况剥掉逐跳头
+      if (k === 'authorization') continue;                       // 访客令牌作废，改为注入后端令牌
       if (HOP_BY_HOP.has(k) && !(isWs && k === 'connection')) continue;
       headers.set(key, value);
     }
+    headers.set('authorization', 'Bearer ' + env.ECAS_TOKEN);
 
-    // WebSocket 升级：Workers 运行时可能在交给 Worker 前就拿掉了 `connection`，
-    // 重建请求时必须显式补回，否则源站只看到普通 HTTP（实测表现为源站 404 而非 403）。
     if (isWs) {
       headers.set('connection', 'Upgrade');
       headers.set('upgrade', 'websocket');
@@ -106,8 +552,9 @@ export default {
     // ⚠️ 目标 VPC Service 是 type=http / http_port 18080。实测（2026-09-27）：
     //    直接把访客 URL 交给 binding 会报
     //    `port_not_open, Requested port not available for target service: ?failed to build target strategy: https?`
-    //    ⇒ 上行 URL 显式写成服务号自己的 host:port（Host 头也随之为 10.10.10.11:18080，正是源站期望的）。
-    const upstreamUrl = new URL(url.pathname + url.search, 'http://10.10.10.11:18080');
+    //    ⇒ 上行 URL 显式写成服务号自己的 host:port。
+    const upstreamUrl = new URL(path + url.search, 'http://10.10.10.11:18080');
+    if (path === '/ws/readings') upstreamUrl.searchParams.set('token', env.ECAS_TOKEN);   // WS 的令牌走查询串
 
     let upstream;
     try {
@@ -118,7 +565,7 @@ export default {
         redirect: 'manual',
       }));
     } catch (err) {
-      return json(502, { error: 'vpc fetch failed', detail: String(err && err.message || err) });
+      return json(502, { error: 'vpc fetch failed', detail: String((err && err.message) || err) });
     }
 
     // WebSocket：在访客与源站 socket 之间双向转发
@@ -148,7 +595,17 @@ export default {
 
     const out = new Headers(upstream.headers);
     for (const hop of HOP_BY_HOP) out.delete(hop);
-    out.set('x-robots-tag', MAX_AUDIENCE_NOTE);
+    for (const [k, v] of Object.entries(secHeaders())) out.set(k, v);
+
+    // SPA 入口页：注入占位符，让前端“令牌闸门”直接放行（真实令牌由网关注入）
+    const ctype = out.get('content-type') || '';
+    if (ctype.includes('text/html')) {
+      const body = injectPlaceholder(await upstream.text());
+      out.delete('content-length');
+      out.set('cache-control', 'no-store');
+      return new Response(body, { status: upstream.status, headers: out });
+    }
+
     return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,

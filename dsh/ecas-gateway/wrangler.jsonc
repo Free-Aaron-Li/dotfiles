@@ -3,12 +3,23 @@
   // 入口：https://gateway.data-monitor.workers.dev （账号 workers.dev 子域 = data-monitor，2026-09-27 先生设）
   // 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ Worker 名 `gateway`（不再带 ecas- 前缀）；
   //       后续新增网页挂在本网关的路径下，或各自建 `<页名>.data-monitor.workers.dev`。
+  // 账户层：网关自持账户（KV 绑定 ACCOUNTS）+ 签名 cookie 会话；未登录看不到任何页面。
+  // 必需的 Worker 密钥（值只在 macOS 钥匙串/keys/，不进本文件）：
+  //   ECAS_TOKEN      ECAS 后端令牌（服务名 keys/ecas-api-token.txt）
+  //   SESSION_SECRET  会话签名密钥（服务名 web-gateway/session-secret）
   // 部署：cd ~/.files/dsh/ecas-gateway && npx wrangler deploy
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "gateway",
   "main": "src/worker.js",
   "compatibility_date": "2026-09-01",
   "workers_dev": true,
+  "kv_namespaces": [
+    {
+      // 账户与登录限速（网关自持账户）：key acct:<用户名> = 账户记录；key rl:<ip> = 登录失败计数
+      "binding": "ACCOUNTS",
+      "id": "bf9854dbcb8440c2a926fc1512b6f840"
+    }
+  ],
   "vpc_services": [
     {
       // 目标 VPC Service 在 CF 控制台/CLI 里显示为 ecas-api

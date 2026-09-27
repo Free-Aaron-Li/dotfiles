@@ -14,6 +14,7 @@
 #   check                    只报告双向状态（文件在不在 / 钥匙串在不在 / 是否一致）
 #   export <服务名> <文件名>  钥匙串 → keys/<文件名>（keys/ 侧备份；写 600）
 #   put <文件路径>            单个文件 → 钥匙串（同 sync 的单项版本）
+#   del <服务名> [--keep-file] 删除钥匙串条目 + 清单条目（默认连 keys/ 文件一起删）
 #   ls                       列出清单内容（不含值）
 #   selftest                 自检（临时目录 + 假条目，跑完自删）
 #
@@ -126,6 +127,26 @@ d.setdefault("items", {})[name] = {
 d["note"] = "keys/ ⇄ macOS 钥匙串 双向同步清单（先生 2026-09-27 令，双存铁律）。本文件不含值，也不含值的摘要。"
 p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
 PY
+}
+
+mf_del_by_service() { # $1=服务名 → 删除清单里 service 匹配的条目（输出被删的名字）
+  python3 - "$MANIFEST" "$1" <<'PYY'
+import json, pathlib, sys
+mf, svc = sys.argv[1], sys.argv[2]
+p = pathlib.Path(mf)
+if not p.exists():
+    sys.exit(0)
+try:
+    d = json.loads(p.read_text())
+except Exception:
+    sys.exit(0)
+items = d.setdefault("items", {})
+gone = [k for k, v in items.items() if isinstance(v, dict) and v.get("service") == svc]
+for k in gone:
+    items.pop(k, None)
+p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
+print("、".join(gone) if gone else "")
+PYY
 }
 
 # ---- 文件内容 ⇄ 钥匙串存值 的统一换算（put 与 check 必须用同一套） ----
@@ -253,6 +274,18 @@ cmd_export() { # $1=服务名 $2=文件名
   printf '已导出钥匙串 %s → %s（600，%s 字节，编码 %s）\n' "$svc" "$KEYS_DIR/$name" "$(wc -c <"$KEYS_DIR/$name" | tr -d ' ')" "$enc"
 }
 
+cmd_del() { # $1=服务名 [--keep-file]
+  [ $# -ge 1 ] || die "del 需要服务名（如 keys/xxx.txt）"
+  local svc="$1"; shift
+  local keep=0; [ "${1:-}" = "--keep-file" ] && keep=1
+  local name; name="$(mf_meta_by_service "$svc" name)"
+  /usr/bin/security delete-generic-password -s "$svc" >/dev/null 2>&1 || true
+  local removed; removed="$(mf_del_by_service "$svc")"
+  local tail=""
+  if [ "$keep" != 1 ] && [ -n "$name" ]; then rm -f "$KEYS_DIR/$name"; tail="；文件 $name"; fi
+  printf '已删除：钥匙串条目 %s；清单条目 %s%s\n' "$svc" "${removed:-（无）}" "$tail"
+}
+
 cmd_ls() {
   printf '清单：%s\n' "$MANIFEST"
   printf '%-34s %-28s %-8s %6s %s\n' 名字 服务名 编码 字节 尾换行
@@ -293,6 +326,7 @@ case "${1:-sync}" in
   check)    cmd_check ;;
   export)   shift; cmd_export "$@" ;;
   put)      shift; [ $# -ge 1 ] || die "put 需要文件路径"; put_file "$1" ;;
+  del|rm)   shift; cmd_del "$@" ;;
   ls)       cmd_ls ;;
   selftest) cmd_selftest ;;
   -h|--help|help)
