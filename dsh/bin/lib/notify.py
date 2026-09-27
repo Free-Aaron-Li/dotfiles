@@ -10,11 +10,11 @@ LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notify.sh")
 
 def notify(level, title, message, component="dsh", persona=None, sticky=False,
            no_sound=False, timeout=None, points=None, cause=None, advice=None,
-           detail=None, **kw):
-    """四级通知；返回 notify.sh 的退出码（0=已处理）。"""
+           detail=None, steps=None, **kw):
+    """四级通知；返回 notify.sh 的退出码（0=已处理）。steps=「步骤1；步骤2」列出工作流。"""
     cmd = [LIB, level, title, message, "--component", component]
     for flag, val in (("--persona", persona), ("--points", points), ("--cause", cause),
-                      ("--advice", advice), ("--detail", detail)):
+                      ("--advice", advice), ("--detail", detail), ("--steps", steps)):
         if val:
             cmd += [flag, str(val)]
     if sticky:

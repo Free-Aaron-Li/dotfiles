@@ -9,16 +9,20 @@
 #   anna       日常/进度/健康类（温柔 · 👩）
 #   kagemusha  安全/越界/失败类（冷酷 · 🥷）
 #   finance    花费/预算/云端账目类（账房·守拙 · 💰）
-# 点击横幅 → 详情窗口（现象 / 关键点 / 原因 / 建议），不再跳「脚本编辑器」：
-#   由 ~/Applications/黑武士通知.app 自己发通知（归属本 App），App 失联时自动回落 osascript 横幅。
+# 点击横幅 → 详情窗口（具体信息 / 补充说明 / 关键点 / 错误原因 / 解决方案 / 工作流）：
+#   ⚠️ 必须用 LaunchServices（open -a）启动 App 才能拿到通知权限并把横幅归属到本 App；
+#   直接 exec 二进制会被判未授权 ⇒ 回落 osascript ⇒ 横幅归「脚本编辑器」、点了跳 Script Editor。
+#   横幅正文只放 150 字短摘要（侧边栏会截断多行），完整内容由 App 从事件流读取展示；
+#   权限不可用时改为**直接打开详情窗口**（先生 2026-09-27：「最好是直接打开一个界面」）。
 # 纪律：
 #   同 (级别,标题,正文) 300s 内只投递一次（仍入事件流并标 deduped=true）
 #   夜间 23:00–07:00 只留 critical（其余入流并标 muted=true）
 # 用法：
 #   notify <level> <title> <message> [--component NAME] [--persona anna|kagemusha|finance]
 #          [--points "点1；点2"] [--cause "原因"] [--advice "建议"] [--detail "说明"]
-#          [--sticky] [--no-sound] [--timeout SECS]
+#          [--steps "步骤1；步骤2"] [--sticky] [--no-sound] [--timeout SECS]
 #   子命令：notify events [N] / notify pending / notify ack <HASH|all>
+#           notify auth [--open]（申请通知授权，被拒时打开系统设置）/ notify status（只读授权状态）
 # 环境覆盖：
 #   NOTIFY_NO_DEDUPE=1 NOTIFY_FORCE_MUTE=1 NOTIFY_DRY=1 NOTIFY_NO_SOUND=1
 #   NOTIFY_DEDUPE_SECS=300 NOTIFY_DIALOG_SECS=900 NOTIFY_APP_BIN DSH_LOG_DIR
@@ -33,7 +37,9 @@ DIALOG_SECS="${NOTIFY_DIALOG_SECS:-900}"
 SND_ALERT="/System/Library/Sounds/Glass.aiff"
 SND_CRIT="/System/Library/Sounds/Basso.aiff"
 NOTIFY_PY=/usr/bin/python3
-NOTIFY_APP_BIN="${NOTIFY_APP_BIN:-$HOME/Applications/黑武士通知.app/Contents/MacOS/KagemushaNotify}"
+NOTIFY_APP="${NOTIFY_APP:-$HOME/Applications/黑武士通知.app}"
+NOTIFY_APP_BIN="${NOTIFY_APP_BIN:-$NOTIFY_APP/Contents/MacOS/KagemushaNotify}"
+NOTIFY_APP_WAIT="${NOTIFY_APP_WAIT:-40}"   # 0.2s × N 等 App 回执（post 约 1–2s，auth 需更久）
 mkdir -p "$NOTIFY_LOGDIR" 2>/dev/null
 
 _jesc() { "$NOTIFY_PY" -c 'import json,sys;print(json.dumps(sys.argv[1])[1:-1],end="")' "$1" 2>/dev/null; }
@@ -51,11 +57,31 @@ pick_persona() { # level component title
     *) echo anna ;;
   esac
 }
-# 系统横幅：优先由本 App 发（点击开详情），App 缺失或失败则回落 osascript
+# 以 LaunchServices 启动本 App 并等它的 --out 回执；成功＝拿到授权状态
+app_run() { # <mode> <out文件> <args...>
+  local mode="$1" out="$2"; shift 2
+  rm -f "$out" 2>/dev/null
+  /usr/bin/open -n -a "$NOTIFY_APP" --args "$mode" "$@" --out "$out" >/dev/null 2>&1 || return 1
+  local i=0
+  while [ "$i" -lt "$NOTIFY_APP_WAIT" ]; do
+    [ -s "$out" ] && return 0
+    /bin/sleep 0.2; i=$((i + 1))
+  done
+  return 1
+}
+# 系统横幅：本 App 发（点击开详情）；权限不可用 ⇒ 直接开完整详情窗口；App 缺失 ⇒ 回落 osascript
 banner() { # level persona title msg hash
   gui_ok || return 1
+  local out="$NOTIFY_LOGDIR/.notify-app-out.$$"
   if [ -x "$NOTIFY_APP_BIN" ]; then
-    "$NOTIFY_APP_BIN" post --level "$1" --persona "$2" --title "$3" --body "$4" --hash "$5" >/dev/null 2>&1 && return 0
+    if app_run post "$out" --level "$1" --persona "$2" --title "$3" --body "$4" --hash "$5"; then
+      if grep -q '"granted"[[:space:]]*:[[:space:]]*true' "$out" 2>/dev/null; then rm -f "$out"; return 0; fi
+    fi
+    rm -f "$out" 2>/dev/null
+    # 通知权限被拒/未授权：横幅根本发不出来 ⇒ 直接开我们自己的完整详情窗口（alert 专属；
+    # critical 另有阻塞弹窗，避免同时弹两个窗）
+    # 权限被拒 ⇒ 由调用方在 log_event 写盘之后再开详情窗（否则事件流里还没有这条 ⇒ 窗口报“找不到”）
+    [ "$1" = "alert" ] && return 2
   fi
   /usr/bin/osascript -e 'on run {m,t,s}
 display notification m with title t subtitle s
@@ -65,17 +91,17 @@ end run' "$4" "$3" "$2" >/dev/null 2>&1
 alert_box() { # level persona title msg hash timeout advice
   gui_ok || return 1
   if [ -x "$NOTIFY_APP_BIN" ]; then
-    "$NOTIFY_APP_BIN" alert --level "$1" --persona "$2" --title "$3" --body "$4" \
+    /usr/bin/open -n -a "$NOTIFY_APP" --args alert --level "$1" --persona "$2" --title "$3" --body "$4" \
       --hash "$5" --timeout "$6" --advice "${7:-}" >/dev/null 2>&1 && return 0
   fi
   /usr/bin/osascript -e 'on run {m,t,d}
 display dialog m with title t buttons {"稍后","确认"} default button "确认" with icon caution giving up after (d as integer)
 end run' "$4" "$3" "$6" >/dev/null 2>&1
 }
-log_event() { # level component persona title msg hash delivered deduped muted points cause advice detail
-  printf '{"ts":"%s","level":"%s","component":"%s","persona":"%s","title":"%s","message":"%s","hash":"%s","delivered":%s,"deduped":%s,"muted":%s,"points":"%s","cause":"%s","advice":"%s","detail":"%s","pid":%s,"host":"%s"}\n' \
+log_event() { # level component persona title msg hash delivered deduped muted points cause advice detail steps
+  printf '{"ts":"%s","level":"%s","component":"%s","persona":"%s","title":"%s","message":"%s","hash":"%s","delivered":%s,"deduped":%s,"muted":%s,"points":"%s","cause":"%s","advice":"%s","detail":"%s","steps":"%s","pid":%s,"host":"%s"}\n' \
     "$(date +%Y-%m-%dT%H:%M:%S%z)" "$1" "$2" "$3" "$(_jesc "$4")" "$(_jesc "$5")" "$6" "$7" "$8" "$9" \
-    "$(_jesc "${10}")" "$(_jesc "${11}")" "$(_jesc "${12}")" "$(_jesc "${13}")" "$$" "$(hostname -s 2>/dev/null)" >>"$NOTIFY_EVENTS"
+    "$(_jesc "${10}")" "$(_jesc "${11}")" "$(_jesc "${12}")" "$(_jesc "${13}")" "$(_jesc "${14}")" "$$" "$(hostname -s 2>/dev/null)" >>"$NOTIFY_EVENTS"
 }
 
 # ---- 供 source 方调用：notify() 以子进程复用本脚本 CLI，行为与命令行完全一致 ----
@@ -87,6 +113,15 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 cmd="${1:-}"
 case "$cmd" in
+  auth|status)
+    mode="$1"
+    out="$NOTIFY_LOGDIR/.notify-app-out.$$"
+    [ "$mode" = "auth" ] && NOTIFY_APP_WAIT=200
+    if app_run "$mode" "$out"; then cat "$out"; rm -f "$out"; else
+      echo "App 未回执（$mode）；可手动：open -n -a \"$NOTIFY_APP\" --args $mode"; rm -f "$out"
+    fi
+    exit 0
+    ;;
   events|pending|ack)
     shift
     "$NOTIFY_PY" - "$NOTIFY_EVENTS" "$NOTIFY_ACKED" "$cmd" "${1:-}" <<'PY'
@@ -136,7 +171,7 @@ esac
 level="${1:-info}"; title="${2:-黑武士}"; msg="${3:-}"
 shift 3 2>/dev/null || shift $#
 component="dsh"; sticky=0; timeout="$DIALOG_SECS"
-persona=""; points=""; cause=""; advice=""; detail=""
+persona=""; points=""; cause=""; advice=""; detail=""; steps=""
 while [ $# -gt 0 ]; do case "$1" in
   --component) component="${2:-dsh}"; shift 2;;
   --persona)   persona="${2:-}"; shift 2;;
@@ -144,6 +179,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --cause)     cause="${2:-}"; shift 2;;
   --advice)    advice="${2:-}"; shift 2;;
   --detail)    detail="${2:-}"; shift 2;;
+  --steps)     steps="${2:-}"; shift 2;;
   --sticky)    sticky=1; shift;;
   --no-sound)  export NOTIFY_NO_SOUND=1; shift;;
   --timeout)   timeout="${2:-$DIALOG_SECS}"; shift 2;;
@@ -160,14 +196,16 @@ if [ "${NOTIFY_NO_DEDUPE:-0}" != "1" ] && [ -f "$NOTIFY_STATE" ]; then
 fi
 { awk -v k="$h" -v cut=$((now - DEDUPE_SECS * 4)) '$1!=k && $2>cut' "$NOTIFY_STATE" 2>/dev/null; echo "$h $now"; } >"$NOTIFY_STATE.tmp" 2>/dev/null && mv "$NOTIFY_STATE.tmp" "$NOTIFY_STATE" 2>/dev/null
 
-delivered=false; muted=false
+delivered=false; muted=false; want_detail=false; brc=0
 case "$level" in
   alert|critical)
     if [ "$level" = "alert" ] && is_night && [ "$sticky" = "0" ]; then muted=true
     elif [ "$deduped" = "true" ]; then :
     else
       if gui_ok; then
-        banner "$level" "$persona" "$title" "$msg" "$h" && delivered=true
+        banner "$level" "$persona" "$title" "$msg" "$h"; brc=$?
+        [ "$brc" = 0 ] && delivered=true
+        [ "$brc" = 2 ] && { delivered=true; want_detail=true; }
         if [ "${NOTIFY_NO_SOUND:-0}" != "1" ]; then
           if [ "$level" = "critical" ]; then /usr/bin/afplay "$SND_CRIT" >/dev/null 2>&1 & else /usr/bin/afplay "$SND_ALERT" >/dev/null 2>&1 & fi
         fi
@@ -178,5 +216,7 @@ case "$level" in
     ;;
 esac
 log_event "$level" "$component" "$persona" "$title" "$msg" "$h" "$delivered" "$deduped" "$muted" \
-  "$points" "$cause" "$advice" "$detail"
+  "$points" "$cause" "$advice" "$detail" "$steps"
+# 事件已落盘，此时开详情窗才能读到本条（权限被拒时的替代通道）
+[ "$want_detail" = "true" ] && /usr/bin/open -n -a "$NOTIFY_APP" --args show --hash "$h" >/dev/null 2>&1
 exit 0

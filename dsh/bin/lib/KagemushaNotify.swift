@@ -10,6 +10,15 @@
 //   alert --level L --persona P --title T --body B --hash H [--timeout 秒]      阻塞弹窗（须点确认，可超时）
 //   show  --hash H                                                             直接打开详情窗口
 //   events [--lines N]                                                         内置事件流查看器（默认最近 200 条，新→旧）
+//   auth  [--out 文件]                                                         申请通知授权（未决定时弹系统授权框）；
+//                                                                              denied 时自动打开「系统设置 → 通知」并退出码 3
+//   status [--out 文件]                                                        只读当前授权状态（不弹框），退出码 0
+//
+// ⚠️ 通知权限与「归属」关键（2026-09-27 排查结论）：必须以 LaunchServices 方式
+//   （`open -n -a 黑武士通知.app --args post …`）启动，直接 exec 二进制时
+//   UNUserNotificationCenter 会判定未授权（granted=false）⇒ notify.sh 回落到
+//   osascript，横幅就归到「脚本编辑器」、点一下跳 Script Editor。
+//   所有模式的执行结果都会追加到 ~/.dsh/logs/notify-app-post.log，便于判定。
 // 先生 2026-09-26 追加：详情窗的「查看事件流」不再调系统 open（.jsonl 无默认打开程序会弹
 // 「没有应用程序」选择框），改为 App 自带的查看器窗口。
 import AppKit
@@ -18,6 +27,59 @@ import UserNotifications
 let HOME = NSHomeDirectory()
 let eventsPath = "\(HOME)/.dsh/logs/notify-events.jsonl"
 let notifySh = "\(HOME)/.files/dsh/bin/lib/notify.sh"
+let postLogPath = "\(HOME)/.dsh/logs/notify-app-post.log"
+
+func isoNow() -> String {
+    let f = ISO8601DateFormatter()
+    f.timeZone = .current
+    f.formatOptions = [.withInternetDateTime]
+    return f.string(from: Date())
+}
+
+// 横幅正文只放一行短摘要：macOS 侧边栏对多行正文会直接截断，
+// 完整内容由详情窗口从事件流里读（先生 2026-09-27）。
+func shorten(_ s: String, _ n: Int) -> String {
+    let one = s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    if one.count <= n { return one }
+    return String(one.prefix(max(1, n - 1))) + "…"
+}
+
+func appLog(_ obj: [String: Any]) {
+    guard let d = try? JSONSerialization.data(withJSONObject: obj),
+          var line = String(data: d, encoding: .utf8) else { return }
+    line = line.replacingOccurrences(of: "\n", with: " ")
+    let fm = FileManager.default
+    if !fm.fileExists(atPath: postLogPath) { fm.createFile(atPath: postLogPath, contents: nil) }
+    if let fh = FileHandle(forWritingAtPath: postLogPath) {
+        fh.seekToEndOfFile()
+        fh.write((line + "\n").data(using: .utf8)!)
+        fh.closeFile()
+    }
+}
+
+func writeJSON(_ obj: [String: Any], _ path: String) {
+    guard let d = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) else { return }
+    try? d.write(to: URL(fileURLWithPath: path))
+}
+
+// 不触发授权弹窗地读当前授权状态
+func authStatusString(_ timeout: Double = 3.0) -> String {
+    var out = "unknown"
+    let sem = DispatchSemaphore(value: 0)
+    UNUserNotificationCenter.current().getNotificationSettings { st in
+        switch st.authorizationStatus {
+        case .authorized: out = "authorized"
+        case .denied: out = "denied"
+        case .notDetermined: out = "notDetermined"
+        case .provisional: out = "provisional"
+        case .ephemeral: out = "ephemeral"
+        @unknown default: out = "unknown"
+        }
+        sem.signal()
+    }
+    _ = sem.wait(timeout: .now() + timeout)
+    return out
+}
 
 let EMOJI: [String: String] = ["anna": "👩", "kagemusha": "🥷", "finance": "💰"]
 let WHO: [String: String] = ["anna": "安娜", "kagemusha": "黑武士", "finance": "守拙（账房 · 预算拦截）"]
@@ -81,10 +143,10 @@ func detailText(_ e: [String: Any]) -> NSAttributedString {
     s.append(para("\(LEVEL[level] ?? level)　·　组件 \(e["component"] as? String ?? "-")　·　\(e["ts"] as? String ?? "")",
                   11, false, .secondaryLabelColor, 14))
     s.append(para(LEAD[persona] ?? "", 12, false, .secondaryLabelColor, 14))
-    s.append(para("🔍 现象", 13, true, .labelColor, 2))
+    s.append(para("📋 具体信息", 13, true, .labelColor, 2))
     s.append(para((e["message"] as? String) ?? "-", 13, false, .labelColor, 10))
     if let d = e["detail"] as? String, !d.isEmpty {
-        s.append(para("📄 说明", 13, true, .labelColor, 2))
+        s.append(para("📄 补充说明", 13, true, .labelColor, 2))
         s.append(para(d, 13, false, .labelColor, 10))
     }
     if let p = e["points"] as? String, !p.isEmpty {
@@ -95,12 +157,21 @@ func detailText(_ e: [String: Any]) -> NSAttributedString {
         s.append(NSAttributedString(string: "\n"))
     }
     if let c = e["cause"] as? String, !c.isEmpty {
-        s.append(para("🧩 原因", 13, true, .labelColor, 2))
+        s.append(para("🧩 错误原因", 13, true, .labelColor, 2))
         s.append(para(c, 13, false, .labelColor, 10))
     }
     if let a = e["advice"] as? String, !a.isEmpty {
-        s.append(para("🛠️ 建议", 13, true, .labelColor, 2))
+        s.append(para("🛠️ 解决方案", 13, true, .labelColor, 2))
         s.append(para(a, 13, false, .labelColor, 10))
+    }
+    if let w = e["steps"] as? String, !w.isEmpty {
+        s.append(para("🧭 工作流", 13, true, .labelColor, 2))
+        var i = 0
+        for one in w.components(separatedBy: "；") where !one.isEmpty {
+            i += 1
+            s.append(para("   \(i). \(one)", 13, false, .labelColor, 3))
+        }
+        s.append(NSAttributedString(string: "\n"))
     }
     var flags: [String] = []
     if isTrue(e["deduped"]) { flags.append("300 秒内重复 → 已抑制投递") }
@@ -119,6 +190,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     var opts: [String: String] = [:]
     var win: NSWindow?
     var curHash = ""
+    var curBody: NSAttributedString?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -127,6 +199,8 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         switch mode {
         case "post": doPost(c)
         case "alert": doAlert()
+        case "auth": doAuth()
+        case "status": doStatus()
         case "show":
             if let h = opts["hash"] { showDetail(h) } else { NSApp.terminate(nil) }
         case "events": presentList()
@@ -140,22 +214,70 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     func doPost(_ c: UNUserNotificationCenter) {
         let persona = opts["persona"] ?? "anna"
-        c.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            guard granted else { exit(3) }
+        let hash = opts["hash"] ?? ""
+        c.requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in
+            let st = authStatusString()
+            appLog(["ts": isoNow(), "mode": "post", "hash": hash, "granted": granted, "status": st,
+                    "bundle": Bundle.main.bundleIdentifier ?? "-",
+                    "err": err?.localizedDescription ?? ""])
+            if let out = self.opts["out"] {
+                writeJSON(["mode": "post", "granted": granted, "status": st, "hash": hash,
+                           "err": err?.localizedDescription ?? ""], out)
+            }
+            guard granted else { DispatchQueue.main.async { exit(3) }; return }
             let content = UNMutableNotificationContent()
             content.title = self.opts["title"] ?? "黑武士"
-            content.subtitle = "\(EMOJI[persona] ?? "") \(WHO[persona] ?? persona)"
-            content.body = self.opts["body"] ?? ""
-            content.userInfo = ["hash": self.opts["hash"] ?? ""]
-            let req = UNNotificationRequest(identifier: self.opts["hash"] ?? UUID().uuidString,
+            content.subtitle = "\(EMOJI[persona] ?? "") \(WHO[persona] ?? persona) · 点击查看完整详情"
+            content.body = shorten(self.opts["body"] ?? "", 150)
+            content.sound = .default
+            content.userInfo = ["hash": hash]
+            let req = UNNotificationRequest(identifier: hash.isEmpty ? UUID().uuidString : hash,
                                             content: content, trigger: nil)
-            c.add(req) { err in
-                if err != nil { exit(4) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { exit(0) }
+            c.add(req) { e2 in
+                appLog(["ts": isoNow(), "mode": "post", "hash": hash, "added": e2 == nil,
+                        "err": e2?.localizedDescription ?? ""])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { exit(e2 == nil ? 0 : 4) }
             }
         }
-        RunLoop.main.run(until: Date().addingTimeInterval(4))
-        exit(0)
+        // 回调没来（例如非 LaunchServices 启动）＝投递失败，交回 notify.sh 处理
+        RunLoop.main.run(until: Date().addingTimeInterval(5))
+        appLog(["ts": isoNow(), "mode": "post", "hash": hash, "added": false, "err": "timeout"])
+        exit(5)
+    }
+
+    // 申请通知授权（未决定时弹系统框）；被拒时自动打开系统设置的通知面板
+    func doAuth() {
+        let c = UNUserNotificationCenter.current()
+        c.requestAuthorization(options: [.alert, .sound, .badge]) { granted, err in
+            let st = authStatusString()
+            appLog(["ts": isoNow(), "mode": "auth", "granted": granted, "status": st,
+                    "err": err?.localizedDescription ?? ""])
+            if let out = self.opts["out"] {
+                writeJSON(["mode": "auth", "granted": granted, "status": st,
+                           "err": err?.localizedDescription ?? ""], out)
+            }
+            if !granted { DispatchQueue.main.async { self.openNotificationSettings() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { exit(granted ? 0 : 3) }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(25))
+        exit(5)
+    }
+
+    func doStatus() {
+        let st = authStatusString()
+        if let out = self.opts["out"] {
+            writeJSON(["mode": "status", "status": st, "bundle": Bundle.main.bundleIdentifier ?? "-",
+                       "app": Bundle.main.bundlePath], out)
+        }
+        appLog(["ts": isoNow(), "mode": "status", "status": st])
+        print("authorization=\(st)")
+        NSApp.terminate(nil)
+    }
+
+    func openNotificationSettings() {
+        if let u = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(u)
+        }
     }
 
     func doAlert() {
@@ -197,22 +319,24 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         present(title: "\(EMOJI[persona] ?? "") 黑武士告警 · 详情",
                 body: detailText(e),
                 buttons: [("确认此条", #selector(ackNow)),
+                          ("复制全文", #selector(copyAll)),
                           ("查看事件流", #selector(openLog)),
                           ("关闭", #selector(closeWin))])
     }
 
     // 单窗口渲染：详情 / 事件流共用（换内容不叠窗；关旧窗时摘掉 delegate，避免误终止 App）
     func present(title: String, body: NSAttributedString, buttons: [(String, Selector)]) {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 740),
                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         w.title = title
         w.delegate = self
+        w.isReleasedWhenClosed = false   // ARC 下必须置 false，否则 close 后过度释放崩溃
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
 
-        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 740, height: 520))
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 860, height: 620))
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
@@ -223,8 +347,9 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
-        tv.textContainer?.containerSize = NSSize(width: 740, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: 860, height: CGFloat.greatestFiniteMagnitude)
         tv.textStorage?.setAttributedString(body)
+        curBody = body
         scroll.documentView = tv
 
         let bar = NSStackView()
@@ -326,6 +451,11 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         presentList()
     }
     @objc func openLog() { presentList() }
+    @objc func copyAll() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(curBody?.string ?? "", forType: .string)
+    }
     @objc func closeWin() { win?.close() }
     func windowWillClose(_ n: Notification) { NSApp.terminate(nil) }
 
