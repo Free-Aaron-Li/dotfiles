@@ -90,6 +90,10 @@ cmd_run() {
   # 值只在环境变量里（AGENTS.md §5 允许的传递方式），不进 argv
   CRED_VALUE="$("$SEC_BIN" find-generic-password -s "$svc" -w 2>/dev/null)" || die "取值失败"
   [ -n "$CRED_VALUE" ] || die "取到的值为空"
+  # ⚠️ 必须 export：普通 shell 变量不会被子进程继承。曾因此让
+  #    `sh -c 'curl -H "Authorization: Bearer $CRED_VALUE" ...'` 拿到空值，
+  #    Cloudflare 返回 6003/6111「Invalid format for Authorization header」。
+  export CRED_VALUE
   local out rc
   out="$("$@" 2>&1)"; rc=$?
   # 用 bash 参数展开遮蔽，不用 `sed "s/$VAL/…/"`（那样值会进 sed 的 argv）
@@ -135,6 +139,9 @@ cmd_selftest() {
   if cmd_info "$svc" | grep -q "$dummy"; then echo "FAIL（泄漏）"; fail=1; else echo "OK"; fi
   printf '5) run 遮蔽输出… '
   if ( cmd_run "$svc" -- /bin/echo "$dummy" ) | grep -q '\*\*\*REDACTED\*\*\*'; then echo "OK"; else echo FAIL; fail=1; fi
+  printf '5b) run 把值真正交给子进程… '
+  got="$( cmd_run "$svc" -- /bin/sh -c 'printf "%s" "$CRED_VALUE"' )"
+  if [ "$got" = "***REDACTED***" ]; then echo OK; else echo "FAIL（子进程拿到空值 ⇒ 未 export）"; fail=1; fi
   printf '6) 清理… '
   "$SEC_BIN" delete-generic-password -a "$ACCT" -s "$svc" >/dev/null 2>&1 && echo OK || { echo FAIL; fail=1; }
   has_item "$svc" && { echo "残留 FAIL"; fail=1; }
