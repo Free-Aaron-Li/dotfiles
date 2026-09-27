@@ -242,12 +242,60 @@ th{color:#8b9bab;font-weight:500}
 .hd{display:flex;align-items:baseline;justify-content:space-between}
 .hd form{margin:0}.hd button{margin:0;width:auto;padding:7px 12px;font-size:13px}
 a{color:#7cb0f0}
+
+/* ── 管理台外壳（只用在账户管理页；登录 / 改密页仍是居中小卡片）── */
+body.admin{display:block;background:#0b0f14}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+ padding:12px 22px;background:rgba(12,17,23,.94);border-bottom:1px solid #22303c}
+.brand{font-size:15px;font-weight:600}
+.brand .tag{margin-left:7px;padding:2px 8px;border-radius:999px;background:#1c2733;color:#8b9bab;font-size:11px;font-weight:500}
+.top .right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.who{font-size:13px;color:#8b9bab}
+.top form{margin:0}
+.top a{text-decoration:none}
+.wrap{width:100%;max-width:1040px;margin:0 auto;padding:20px 22px 44px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.stat{padding:12px 14px;border-radius:12px;background:#131a22;border:1px solid #22303c}
+.stat .k{font-size:12px;color:#8b9bab}
+.stat .v{margin-top:3px;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat.warn .v{color:#ffd7a1}
+.stat.bad .v{color:#ffb4b4}
+.panel{padding:18px;border-radius:12px;background:#131a22;border:1px solid #22303c}
+.panel h2{margin:0 0 12px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+@media (max-width:820px){.cols{grid-template-columns:1fr}}
+.tblwrap{margin-top:16px;border:1px solid #22303c;border-radius:12px;background:#131a22;overflow:hidden}
+table.tbl{margin:0;font-size:13px}
+table.tbl th{padding:10px 14px;background:#0f151c;font-size:12px;white-space:nowrap}
+table.tbl td{padding:10px 14px}
+table.tbl tr:last-child td{border-bottom:0}
+table.tbl tbody tr:hover td{background:#161e26}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;border:1px solid #2b3b49;color:#c7d3e0;background:#1c2733;white-space:nowrap}
+.pill.ok{color:#9ae6c4;background:#12271f;border-color:#22634f}
+.pill.warn{color:#ffd7a1;background:#2a2418;border-color:#6b5327}
+.pill.off{color:#ffb4b4;background:#2a1a1c;border-color:#6b2b2f}
+.pill.role{color:#a9c8f5;background:#141f2e;border-color:#2b4568}
+.pill.me{margin-left:6px;padding:1px 7px;font-size:11px}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+.acts form{margin:0;display:flex;gap:6px;flex-wrap:wrap}
+button.btn{width:auto;margin:0;padding:6px 11px;font-size:13px;font-weight:500;border-radius:8px;background:#1c2733;color:#c7d3e0}
+button.btn:hover{background:#25333f}
+button.btn.primary{background:#3b82f6;color:#fff}
+button.btn.primary:hover{background:#2f6fd0}
+button.btn.warn{background:#2a2418;color:#ffd7a1;border:1px solid #6b5327}
+button.btn.warn:hover{background:#3a301d}
+button.btn.danger{background:#2a1a1c;color:#ffb4b4;border:1px solid #6b2b2f}
+button.btn.danger:hover{background:#3a1d1f}
+.panel label{margin:12px 0 6px}
+.panel .row>div{min-width:0}
+.hint{margin:10px 0 0;font-size:12px;line-height:1.5;color:#6b7d8d}
 `;
 
-function pageHead(title) {
+function pageHead(title, bodyClass = '') {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<meta name="robots" content="noindex,nofollow"><link rel="icon" href="/favicon.svg"><style>${CSS}</style></head><body>`;
+<meta name="robots" content="noindex,nofollow"><link rel="icon" href="/favicon.svg"><style>${CSS}</style></head><body${bodyClass ? ` class="${bodyClass}"` : ''}>`;
 }
 
 function pageLogin(msg, type = 'err') {
@@ -288,58 +336,88 @@ function pagePassword(acc, msg, type = 'err') {
 }
 
 function pageAdmin(me, accounts, msg, type = 'ok') {
-  const rows = accounts.map((a) => `<tr>
-    <td><b>${esc(a.username)}</b>${a.username === me.username ? ' <span style="color:#6b7d8d">（我）</span>' : ''}</td>
-    <td>${a.role === 'admin' ? '管理员' : '普通'}</td>
-    <td>${a.disabled ? '<span style="color:#ffb4b4">已停用</span>' : (a.must_change ? '<span style="color:#ffd7a1">待改密</span>' : '正常')}</td>
-    <td>${esc((a.created || '').slice(0, 10))}</td>
-    <td><form method="post" action="/admin/accounts">
-      <input type="hidden" name="username" value="${esc(a.username)}">
-      <button class="mini ghost" name="action" value="${a.disabled ? 'enable' : 'disable'}">${a.disabled ? '启用' : '停用'}</button>
-      <button class="mini ghost" name="action" value="force_change">强制改密</button>
-      ${a.username === me.username ? '' : '<button class="mini ghost" name="action" value="delete">删除</button>'}
-    </form></td></tr>`).join('');
+  const admins = accounts.filter((a) => a.role === 'admin').length;
+  const pending = accounts.filter((a) => a.must_change && !a.disabled).length;
+  const off = accounts.filter((a) => a.disabled).length;
 
-  return pageHead('账户管理 · data-monitor') + `
-<div class="card wide">
-  <div class="hd"><h1>账户管理</h1>
-    <form method="post" action="/logout"><button class="ghost" type="submit">退出登录</button></form>
+  const rows = accounts.map((a) => {
+    const self = a.username === me.username;
+    const state = a.disabled
+      ? '<span class="pill off">已停用</span>'
+      : a.must_change ? '<span class="pill warn">待改密</span>' : '<span class="pill ok">正常</span>';
+    const role = a.role === 'admin' ? '<span class="pill role">管理员</span>' : '<span class="pill">普通</span>';
+    return `<tr>
+      <td class="mono">${esc(a.username)}${self ? '<span class="pill me">当前账户</span>' : ''}</td>
+      <td>${role}</td>
+      <td>${state}</td>
+      <td class="mono" style="color:#8b9bab" title="${esc(a.created || '')}">${esc((a.created || '').slice(0, 10) || '—')}</td>
+      <td><form method="post" action="/admin/accounts" class="acts">
+        <input type="hidden" name="username" value="${esc(a.username)}">
+        <button class="btn ${a.disabled ? 'primary' : 'warn'}" name="action" value="${a.disabled ? 'enable' : 'disable'}">${a.disabled ? '启用' : '停用'}</button>
+        ${a.disabled ? '' : '<button class="btn" name="action" value="force_change">强制改密</button>'}
+        ${self ? '' : `<button class="btn danger" name="action" value="delete" onclick='return confirm("删除账户 ${esc(a.username)}？此操作不可恢复。")'>删除</button>`}
+      </form></td></tr>`;
+  }).join('');
+
+  return pageHead('账户管理 · data-monitor', 'admin') + `
+<header class="top">
+  <div class="brand">data-monitor<span class="tag">网关 · 管理台</span></div>
+  <div class="right">
+    <a class="pill role" href="/">← 进入监控看板</a>
+    <span class="who">${esc(me.username)} · 管理员</span>
+    <form method="post" action="/logout"><button class="btn" type="submit">退出登录</button></form>
   </div>
-  <p class="sub">当前登录：<b>${esc(me.username)}</b>（管理员）· <a href="/">进入监控网页</a></p>
+</header>
+<main class="wrap">
   ${msg ? `<p class="msg ${type}">${esc(msg)}</p>` : ''}
-  <table><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>操作</th></tr></thead>
-  <tbody>${rows || '<tr><td colspan="5" style="color:#8b9bab">还没有账户</td></tr>'}</tbody></table>
+  <div class="stats">
+    <div class="stat"><div class="k">账户总数</div><div class="v">${accounts.length}</div></div>
+    <div class="stat"><div class="k">管理员</div><div class="v">${admins}</div></div>
+    <div class="stat warn"><div class="k">待改密</div><div class="v">${pending}</div></div>
+    <div class="stat bad"><div class="k">已停用</div><div class="v">${off}</div></div>
+  </div>
 
-  <h2>新建账户</h2>
-  <form method="post" action="/admin/accounts">
-    <input type="hidden" name="action" value="create">
-    <div class="row">
-      <div><label for="nu">用户名（小写字母/数字/._-）</label>
-        <input id="nu" name="username" autocapitalize="off" autocorrect="off" required></div>
-      <div><label for="np">初始口令（≥${MIN_PW} 字符）</label>
-        <input id="np" name="password" type="password" autocomplete="new-password" required></div>
-    </div>
-    <div class="row">
-      <div><label for="nr">角色</label>
-        <select id="nr" name="role"><option value="user">普通</option><option value="admin">管理员</option></select></div>
-      <div><label for="nm">首次登录强制改密</label>
-        <select id="nm" name="must_change"><option value="1">是</option><option value="0">否</option></select></div>
-    </div>
-    <button type="submit">创建账户</button>
-  </form>
+  <div class="tblwrap">
+    <table class="tbl"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>创建</th><th>操作</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" style="color:#8b9bab">还没有账户</td></tr>'}</tbody></table>
+  </div>
 
-  <h2>重置口令</h2>
-  <form method="post" action="/admin/accounts">
-    <input type="hidden" name="action" value="reset">
-    <div class="row">
-      <div><label for="ru">用户名</label><input id="ru" name="username" autocapitalize="off" required></div>
-      <div><label for="rp">新口令（≥${MIN_PW} 字符）</label>
-        <input id="rp" name="password" type="password" autocomplete="new-password" required></div>
-    </div>
-    <button type="submit">重置并强制改密</button>
-  </form>
-  <p class="foot">改密 / 重置 / 停用会让该账户已发出的登录 cookie 立即失效</p>
-</div></body></html>`;
+  <div class="cols">
+    <section class="panel">
+      <h2>新建账户</h2>
+      <form method="post" action="/admin/accounts">
+        <input type="hidden" name="action" value="create">
+        <label for="nu">用户名</label>
+        <input id="nu" name="username" autocapitalize="off" autocorrect="off" placeholder="小写字母 / 数字 / . _ -" required>
+        <label for="np">初始口令</label>
+        <input id="np" name="password" type="password" autocomplete="new-password" placeholder="至少 ${MIN_PW} 个字符" required>
+        <div class="row">
+          <div><label for="nr">角色</label>
+            <select id="nr" name="role"><option value="user">普通</option><option value="admin">管理员</option></select></div>
+          <div><label for="nm">首次登录</label>
+            <select id="nm" name="must_change"><option value="1">强制改密</option><option value="0">直接可用</option></select></div>
+        </div>
+        <button class="btn primary" type="submit">创建账户</button>
+        <p class="hint">这里创建的账户只写进网关 KV，明文口令不留备份；需要留档的账户请用 gateway-accounts.sh 创建（会双存到钥匙串与 /Volumes/keys）。</p>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>重置口令</h2>
+      <form method="post" action="/admin/accounts">
+        <input type="hidden" name="action" value="reset">
+        <label for="ru">用户名</label>
+        <input id="ru" name="username" autocapitalize="off" placeholder="要重置哪个账户" required>
+        <label for="rp">新口令</label>
+        <input id="rp" name="password" type="password" autocomplete="new-password" placeholder="至少 ${MIN_PW} 个字符" required>
+        <button class="btn primary" type="submit">重置并强制改密</button>
+        <p class="hint">重置会把会话世代 +1，该账户已发出的登录 cookie 立即失效。</p>
+      </form>
+    </section>
+  </div>
+
+  <p class="foot">停用 / 重置 / 强制改密都会让该账户已发出的登录 cookie 立即失效；不能停用或删除自己正在使用的账户。</p>
+</main></body></html>`;
 }
 
 const FAVICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0e151c"/><path d="M5 21l4-9 4 6 3-4 3 7 4-11 4 11" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
