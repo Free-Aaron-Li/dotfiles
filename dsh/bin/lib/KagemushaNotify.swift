@@ -21,6 +21,13 @@
 //   所有模式的执行结果都会追加到 ~/.dsh/logs/notify-app-post.log，便于判定。
 // 先生 2026-09-26 追加：详情窗的「查看事件流」不再调系统 open（.jsonl 无默认打开程序会弹
 // 「没有应用程序」选择框），改为 App 自带的查看器窗口。
+//
+// 先生 2026-09-27 追加：确认动作必须有动画（「表明该项已经确定了」）+ 用 macOS 自带透明特性
+//   —— 详情窗/事件流窗底改为系统 vibrancy 材质（NSVisualEffectView .hudWindow，窗口不透明底
+//   与标题栏一并透明），窗口淡入；按确认时中央浮出一张 HUD 材质卡片：圆圈描边 + 对勾描边 +
+//   扩散环（失败为红叉），停留后淡出（详情窗→关闭、事件流窗→刷新列表）。
+//   开关与测试钩子：`NOTIFY_ANIM=0` 关动画；`--anim-hold 秒` 改停留时长（默认 1.05）；
+//   `--click "按钮名"` 让窗口自己按该按钮（自动化截图验证动画用）。
 import AppKit
 import UserNotifications
 
@@ -185,12 +192,163 @@ func detailText(_ e: [String: Any]) -> NSAttributedString {
     return s
 }
 
+// ── 确认动画（纯 AppKit + CoreAnimation，无外部依赖）────────────────────────
+func animEnabled() -> Bool {
+    return (ProcessInfo.processInfo.environment["NOTIFY_ANIM"] ?? "1") != "0"
+}
+
+/// 在窗口中央浮出一张「已确认」卡片：系统 HUD 透明材质 + 圆圈/对勾描边 + 扩散环。
+/// hold 秒后淡出，淡出结束回调 done（详情窗→关窗；事件流窗→刷新列表）。
+func showConfirmOverlay(in window: NSWindow, mark: String, note: String,
+                        ok: Bool, hold: Double, done: @escaping () -> Void) {
+    guard let content = window.contentView else { done(); return }
+    let tint: NSColor = ok ? .systemGreen : .systemRed
+    let cardW: CGFloat = 320, cardH: CGFloat = 158
+    let card = NSVisualEffectView(frame: NSRect(x: (content.bounds.width - cardW) / 2,
+                                                y: (content.bounds.height - cardH) / 2,
+                                                width: cardW, height: cardH))
+    card.material = .hudWindow
+    card.blendingMode = .withinWindow
+    card.state = .active
+    card.wantsLayer = true
+    card.layer?.cornerRadius = 22
+    card.layer?.masksToBounds = true
+    card.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+    card.alphaValue = 0
+    content.addSubview(card)
+
+    let c = CGPoint(x: cardW / 2, y: cardH - 58)     // 圆心（AppKit 层坐标 y 向上）
+    let r: CGFloat = 26
+    let ring = CAShapeLayer()
+    ring.path = CGPath(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r), transform: nil)
+    ring.fillColor = NSColor.clear.cgColor
+    ring.strokeColor = tint.withAlphaComponent(0.95).cgColor
+    ring.lineWidth = 3
+    ring.lineCap = .round
+    ring.strokeEnd = 0
+    card.layer?.addSublayer(ring)
+
+    let ripple = CAShapeLayer()
+    ripple.path = ring.path
+    ripple.fillColor = NSColor.clear.cgColor
+    ripple.strokeColor = tint.withAlphaComponent(0.45).cgColor
+    ripple.lineWidth = 2
+    ripple.opacity = 0
+    card.layer?.addSublayer(ripple)
+
+    let glyph = CAShapeLayer()
+    let p = CGMutablePath()
+    if ok {                                          // 对勾
+        p.move(to: CGPoint(x: c.x - 12, y: c.y + 1))
+        p.addLine(to: CGPoint(x: c.x - 4, y: c.y - 8))
+        p.addLine(to: CGPoint(x: c.x + 13, y: c.y + 11))
+    } else {                                         // 叉
+        p.move(to: CGPoint(x: c.x - 10, y: c.y - 10))
+        p.addLine(to: CGPoint(x: c.x + 10, y: c.y + 10))
+        p.move(to: CGPoint(x: c.x - 10, y: c.y + 10))
+        p.addLine(to: CGPoint(x: c.x + 10, y: c.y - 10))
+    }
+    glyph.path = p
+    glyph.fillColor = NSColor.clear.cgColor
+    glyph.strokeColor = tint.cgColor
+    glyph.lineWidth = 3.5
+    glyph.lineCap = .round
+    glyph.lineJoin = .round
+    glyph.strokeEnd = 0
+    card.layer?.addSublayer(glyph)
+
+    let lab = NSTextField(labelWithString: mark)
+    lab.font = .systemFont(ofSize: 16, weight: .semibold)
+    lab.textColor = .labelColor
+    lab.alignment = .center
+    lab.frame = NSRect(x: 0, y: 44, width: cardW, height: 22)
+    card.addSubview(lab)
+    if !note.isEmpty {
+        let sub = NSTextField(labelWithString: note)
+        sub.font = .systemFont(ofSize: 11)
+        sub.textColor = .secondaryLabelColor
+        sub.alignment = .center
+        sub.frame = NSRect(x: 0, y: 24, width: cardW, height: 18)
+        card.addSubview(sub)
+    }
+
+    let finish: () -> Void = {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.22
+            card.animator().alphaValue = 0
+        }, completionHandler: {
+            card.removeFromSuperview()
+            done()
+        })
+    }
+
+    if !animEnabled() {
+        card.alphaValue = 1
+        ring.strokeEnd = 1
+        glyph.strokeEnd = 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold) { finish() }
+        return
+    }
+
+    NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.16
+        card.animator().alphaValue = 1
+    }
+    let pop = CASpringAnimation(keyPath: "transform.scale")
+    pop.fromValue = 0.92
+    pop.toValue = 1.0
+    pop.damping = 14
+    pop.stiffness = 220
+    pop.mass = 1
+    pop.duration = pop.settlingDuration
+    card.layer?.add(pop, forKey: "pop")
+
+    let now = CACurrentMediaTime()
+    let draw = CABasicAnimation(keyPath: "strokeEnd")
+    draw.fromValue = 0
+    draw.toValue = 1
+    draw.duration = 0.30
+    draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    ring.add(draw, forKey: "draw")
+    ring.strokeEnd = 1
+
+    let draw2 = CABasicAnimation(keyPath: "strokeEnd")
+    draw2.fromValue = 0
+    draw2.toValue = 1
+    draw2.duration = 0.30
+    draw2.beginTime = now + 0.28
+    draw2.fillMode = .backwards
+    glyph.add(draw2, forKey: "draw2")
+    glyph.strokeEnd = 1
+
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0.9
+    fade.toValue = 0
+    fade.duration = 0.6
+    fade.beginTime = now + 0.30
+    fade.fillMode = .backwards
+    let grow = CABasicAnimation(keyPath: "transform.scale")
+    grow.fromValue = 1.0
+    grow.toValue = 1.75
+    grow.duration = 0.6
+    grow.beginTime = fade.beginTime
+    grow.fillMode = .backwards
+    ripple.add(fade, forKey: "fade")
+    ripple.add(grow, forKey: "grow")
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + hold) { finish() }
+}
+
 final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSWindowDelegate {
     var mode = ""
     var opts: [String: String] = [:]
     var win: NSWindow?
     var curHash = ""
     var curBody: NSAttributedString?
+    var buttonBar: NSStackView?
+    var autoClicked = false
+    /// 确认卡片停留时长（`--anim-hold 秒`，默认 1.05）
+    var animHold: Double { Double(opts["anim-hold"] ?? "") ?? 1.05 }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -290,6 +448,18 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         a.alertStyle = (opts["level"] == "critical") ? .critical : .warning
         a.addButton(withTitle: "知道了")
         a.addButton(withTitle: "查看详情")
+        // 先生 2026-09-27：其他提示也带动效 —— 弹窗淡入（半透明材质由系统 NSAlert 自带）
+        if animEnabled() {
+            a.window.alphaValue = 0
+            DispatchQueue.main.async {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    a.window.animator().alphaValue = 1
+                }
+            }
+            // 兜底：万一动画块没能跑（模态 runloop 异常），0.8s 后强制可见，绝不把告警藏起来
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { a.window.alphaValue = 1 }
+        }
         let t = Double(opts["timeout"] ?? "0") ?? 0
         if t > 0 {
             // 必须用 asyncAfter：模态会话运行在 modalPanel runloop mode 下，
@@ -320,7 +490,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         let persona = (e["persona"] as? String) ?? "anna"
         present(title: "\(EMOJI[persona] ?? "") \(WHO[persona] ?? "通知") · 详情",
                 body: detailText(e),
-                buttons: [("确认此条", #selector(ackNow)),
+                buttons: [("确认此条", #selector(ackNow(_:))),
                           ("复制全文", #selector(copyAll)),
                           ("查看事件流", #selector(openLog)),
                           ("关闭", #selector(closeWin))])
@@ -329,10 +499,22 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     // 单窗口渲染：详情 / 事件流共用（换内容不叠窗；关旧窗时摘掉 delegate，避免误终止 App）
     func present(title: String, body: NSAttributedString, buttons: [(String, Selector)]) {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 740),
-                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+                         styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: false)
         w.title = title
         w.delegate = self
         w.isReleasedWhenClosed = false   // ARC 下必须置 false，否则 close 后过度释放崩溃
+
+        // 先生 2026-09-27：macOS 自带透明特性 —— 窗口不透明底与标题栏一并交给系统 vibrancy
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.titlebarAppearsTransparent = true
+        let vib = NSVisualEffectView()
+        vib.material = .hudWindow
+        vib.blendingMode = .behindWindow
+        vib.state = .active
+        vib.autoresizingMask = [.width, .height]
+        w.contentView = vib
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -365,7 +547,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         scroll.translatesAutoresizingMaskIntoConstraints = false
         bar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor, constant: 34),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -10),
@@ -379,10 +561,31 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             old.close()
         }
         win = w
+        buttonBar = bar
         w.center()
         w.level = .floating
+        if animEnabled() { w.alphaValue = 0 }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if animEnabled() {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                w.animator().alphaValue = 1
+            }
+        }
+        autoClickIfRequested()
+    }
+
+    /// 自动化测试钩子：`--click "按钮名"` 让窗口自己按下该按钮（用于截图验证确认动画）
+    func autoClickIfRequested() {
+        guard !autoClicked, let want = opts["click"], !want.isEmpty, let bar = buttonBar else { return }
+        autoClicked = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            for case let b as NSButton in bar.arrangedSubviews where b.title == want {
+                b.performClick(nil)
+                return
+            }
+        }
     }
 
     // ── 事件流查看器（先生 2026-09-26：不再依赖系统给 .jsonl 指定的打开程序）──
@@ -428,7 +631,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     func presentList() {
         let n = Int(opts["lines"] ?? "") ?? 200
         var buttons: [(String, Selector)] = [("刷新", #selector(refreshList)),
-                                             ("确认全部", #selector(ackAll))]
+                                             ("确认全部", #selector(ackAll(_:)))]
         if !curHash.isEmpty { buttons.append(("返回详情", #selector(backDetail))) }
         buttons.append(("关闭", #selector(closeWin)))
         present(title: "📜 通知事件流", body: eventsText(n), buttons: buttons)
@@ -444,13 +647,63 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         p.waitUntilExit()
     }
 
-    @objc func ackNow() {
-        if !curHash.isEmpty { runNotify(["ack", curHash]) }
-        closeWin()
+    /// 带退出码与输出的执行：确认动画要如实反映「确认成功/失败」，不靠猜
+    func runNotifyCapture(_ args: [String]) -> (Int32, String) {
+        let p = Process()
+        let pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [notifySh] + args
+        p.standardOutput = pipe
+        p.standardError = pipe
+        do { try p.run() } catch { return (127, "") }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
-    @objc func ackAll() {
-        runNotify(["ack", "all"])
-        presentList()
+
+    static func ackCount(_ out: String) -> Int {
+        guard let r = out.range(of: "已确认 ") else { return 0 }
+        return Int(out[r.upperBound...].prefix { $0.isNumber }) ?? 0
+    }
+
+    func disableBar() {
+        guard let bar = buttonBar else { return }
+        for case let b as NSButton in bar.arrangedSubviews { b.isEnabled = false }
+    }
+
+    // 先生 2026-09-27：确认要有动画，表明该项已经确定了
+    @objc func ackNow(_ sender: NSButton) {
+        let h = curHash
+        guard !h.isEmpty else { closeWin(); return }
+        disableBar()
+        sender.title = "✓ 已确认"
+        sender.contentTintColor = .systemGreen
+        let (rc, out) = runNotifyCapture(["ack", h])
+        let n = Delegate.ackCount(out)
+        let ok = (rc == 0)
+        let note = ok ? (n > 0 ? "已写入确认记录（\(n) 条）" : "此前已确认，无需重复")
+                      : "确认失败（rc=\(rc)）"
+        guard let w = win else { return }
+        showConfirmOverlay(in: w, mark: ok ? "已确认 ✓" : "确认失败",
+                           note: note, ok: ok, hold: animHold) { [weak self] in
+            self?.closeWin()
+        }
+    }
+
+    @objc func ackAll(_ sender: NSButton) {
+        disableBar()
+        sender.title = "✓ 已确认全部"
+        sender.contentTintColor = .systemGreen
+        let (rc, out) = runNotifyCapture(["ack", "all"])
+        let n = Delegate.ackCount(out)
+        let ok = (rc == 0)
+        let note = ok ? (n > 0 ? "共写入 \(n) 条确认记录" : "暂无未确认告警")
+                      : "确认失败（rc=\(rc)）"
+        guard let w = win else { return }
+        showConfirmOverlay(in: w, mark: ok ? "已确认全部 ✓" : "确认失败",
+                           note: note, ok: ok, hold: animHold) { [weak self] in
+            self?.presentList()
+        }
     }
     @objc func openLog() { presentList() }
     @objc func copyAll() {
