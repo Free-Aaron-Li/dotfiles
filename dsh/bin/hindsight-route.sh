@@ -208,7 +208,7 @@ laptop_clock_watchdog(){
   fi
 }
 pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
-  local log="$PROF/coding-agent.log" ts last now_ts last_kick ctx cas  #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
+  local log="$PROF/coding-agent.log" ts last now_ts last_kick ctx cas wts wsec age defer  #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
   ts=$(tail -n 400 "$log" 2>/dev/null | grep "Ollama connection error" | tail -1 | awk '{print $1" "$2}')   # 清一次池就能恢复。
   [ -n "$ts" ] || return 0
   # ★ 2026-09-27 修复（400 事故）：主成员 HTTP 错误（如本地 12288 上下文超限 400）会级联出
@@ -223,6 +223,25 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
            log "连接错误（$ts）是 HTTP 错误的级联 ⇒ 不清池（避免打断在跑任务）"
         }
         return 0
+     fi
+  fi
+  # ★ 2026-09-27② 修复（清池打断在跑任务）：清池＝kickstart -k 重启 daemon，会打断在跑的
+  #   consolidation/retain —— 13:04 实测一次清池后 11s 内有 2 个任务「exceeded 3 recovery
+  #   attempts」转 failed、积压再涨。⇒ 若近 180s 内确有 LLM 任务在跑，同一错误时间戳只延后
+  #   一拍（状态 ~/.dsh/.hindsight-pool-clear-defer）；池真陈旧时下一拍照常清，自愈能力不减。
+  wts=$(grep '\[WORKER_STATS\]' "$log" 2>/dev/null | tail -1 | awk '{print $1" "$2}')
+  if [ -n "$wts" ]; then
+     wsec=$(date -j -f "%Y-%m-%d %H:%M:%S" "${wts%%,*}" +%s 2>/dev/null || echo 0)
+     case "$wsec" in ''|*[!0-9]*) wsec=0 ;; esac
+     age=$(( $(date +%s) - wsec ))
+     if [ "$wsec" -gt 0 ] && [ "$age" -ge 0 ] && [ "$age" -le 180 ] \
+        && grep '\[WORKER_STATS\]' "$log" 2>/dev/null | tail -1 | grep -qE '(consolidation|retain)=[1-9]'; then
+        defer=$(cat "$HOME/.dsh/.hindsight-pool-clear-defer" 2>/dev/null)
+        if [ "$defer" != "$ts" ]; then
+           echo "$ts" > "$HOME/.dsh/.hindsight-pool-clear-defer"
+           log "有 LLM 任务在跑（$ts 的 ollama 空错误）⇒ 本次延后清池（池仍陈旧则下一拍照常清）"
+           return 0
+        fi
      fi
   fi
   last=$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)
