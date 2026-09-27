@@ -3,14 +3,18 @@
 #
 #   ① GPU ≥ T_PANIC(默认 85℃)  → Mac 提示（critical：横幅+告警音+阻塞弹窗）+ 确保 FanBoost 已开
 #   ② 温度回落后              → 报告「开启后降温值」（峰值→当前 / 起点→当前 / 用时 / RPM / duty）
-#   ③ GIVEUP_SECS 内没降下来  → 升级 critical：FanBoost 已开但温度未降
+#       ⚠️ 先生 2026-09-27 令：降温报告后**不立即停 FanBoost**，继续保持到降到
+#       HANDOVER_TEMP(默认 70℃) 附近（Windows/EC 能独立接手）才交还权限
+#   ③ GIVEUP_SECS 内没降下来  → 升级 critical：FanBoost 已开但温度未降（只报一次，FanBoost 继续保持）
 #   ④ T_WARN(默认 82℃) 以上但未到 T_PANIC → warn（只入事件流，不打扰）
+#   ⑤ 兜底：FanBoost 保持超过 MAX_HOLD_SECS(默认 3600s) 且已降 ≤ T_PANIC-10 ⇒ 也交还，避免无限占着
 #
 # 数据源：守护进程心跳（fan-policy.log 里的 HEARTBEAT 行，含温度/功耗/SM/duty/0x751）
 #         心跳缺失或过期 → 退回 nvidia-smi 直读温度（守护进程没跑时也能预警）
 # 动作：守护进程已自行开 FanBoost（0x751 bit6）→ 只播报不动手；
 #       未开 → laptop-fan.sh boost on（守护进程在则切策略，不在则退回上游 CLI 置位）
-# 休息：报告发完若 FanBoost 是我们亲手开的 → laptop-fan.sh auto 交还 EC
+# 休息：温度降到 HANDOVER_TEMP 附近后才交还 —— FanBoost 是我们亲手开的 → laptop-fan.sh auto；
+#       由守护进程持有（owner=daemon）→ 不动它，交回守护进程自身阈值逻辑；
 #       （若正处于安静窗口，route.sh 下一拍会重新拉起安静档）
 #
 # 由 launchd 每 30s 触发（com.user.laptop-fan-temp-watch，经 job-run.sh 外壳）。
@@ -34,6 +38,9 @@ COOL_DELTA="${FANWATCH_COOL_DELTA:-5}"    # 相对峰值降这么多 → 视为�
 COOL_ABS="${FANWATCH_COOL_ABS:-80}"       # 或绝对降到这个温度以下
 COOL_TICKS="${FANWATCH_COOL_TICKS:-2}"    # 连续 N 拍满足才算稳住
 GIVEUP_SECS="${FANWATCH_GIVEUP_SECS:-900}"
+HANDOVER_TEMP="${FANWATCH_HANDOVER_TEMP:-70}"    # 先生 2026-09-27 令：降到这个温度附近才交还 EC/Windows 自动调度
+HANDOVER_TICKS="${FANWATCH_HANDOVER_TICKS:-2}"   # 连续 N 拍 ≤ HANDOVER_TEMP 才交还
+MAX_HOLD_SECS="${FANWATCH_MAX_HOLD_SECS:-3600}"  # 兜底：保持这么久且已降 ≤ T_PANIC-10 也交还
 NO_ACTION="${FANWATCH_NO_ACTION:-0}"
 PROBE_CMD="${FANWATCH_PROBE_CMD:-}"
 HEARTBEAT_MAX_AGE="${FANWATCH_HB_MAX_AGE:-90}"
@@ -42,7 +49,7 @@ PANIC_WINDOW="${FANWATCH_PANIC_WINDOW:-120}"                          # PANIC �
 PANIC_COOLDOWN="${FANWATCH_PANIC_COOLDOWN:-300}"                      # 两次高温事件之间的最小间隔（守护进程可能持续重写 PANIC 行）
 EVENT_TS="${FANWATCH_EVENT_TS:-$HOME/.dsh/.laptop-fan-last-event}"    # 上次进入高温事件的时间戳
 
-mkdir -p "$LOGDIR" 2>/dev/null
+mkdir -p "$LOGDIR" "$(dirname "$EVENT_TS")" "$(dirname "$PANIC_ACK")" 2>/dev/null
 log(){ echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 nlog(){ [ -x "$NOTIFY" ] || return 0
   local lvl="$1" title="$2" msg="$3"; shift 3
@@ -168,40 +175,65 @@ if ! [[ "$temp" =~ ^[0-9]+$ ]]; then log "探针未取到温度（probe=$s）⇒
 
 phase=$(st_get phase)
 if [ "$phase" = "panic" ]; then
-  temp0=$(st_get temp0); peak=$(st_get peak); t0=$(st_get t0); owner=$(st_get owner); rpm0=$(st_get rpm0); ct=$(st_get cool_ticks)
+  temp0=$(st_get temp0); peak=$(st_get peak); t0=$(st_get t0); owner=$(st_get owner); rpm0=$(st_get rpm0)
+  ct=$(st_get cool_ticks); rep=$(st_get reported); h70=$(st_get hold70); gu=$(st_get gaveup)
   [ -n "$peak" ] && [ "$temp" -gt "$peak" ] && { peak="$temp"; }
   cool_ticks="${ct:-0}"
   if [ "$temp" -le $(( peak - COOL_DELTA )) ] || [ "$temp" -le "$COOL_ABS" ]; then cool_ticks=$(( cool_ticks + 1 )); else cool_ticks=0; fi
+  hold70="${h70:-0}"
+  if [ "$temp" -le "$HANDOVER_TEMP" ]; then hold70=$(( hold70 + 1 )); else hold70=0; fi
   secs=$(( $(now) - ${t0:-$(now)} ))
-  if [ "$cool_ticks" -ge "$COOL_TICKS" ]; then
+  st_save(){ st_set "phase=panic" "temp0=$temp0" "peak=$peak" "t0=$t0" "owner=$owner" "rpm0=${rpm0:-}" \
+      "cool_ticks=$cool_ticks" "reported=${1:-${rep:-0}}" "hold70=$hold70" "gaveup=${2:-${gu:-0}}"; }
+  handover(){  # 交还 EC / Windows 自动调度（先生 2026-09-27 令：降到 HANDOVER_TEMP 附近才交还）
+    local why="$1" rpm_now
+    rpm_now=$(read_rpm)
+    log "$why ⇒ 交还 EC/Windows 自动调度（现在 ${temp}℃，峰值 ${peak}℃）"
+    printf '[%s] 交还 EC：峰值 %s℃ → %s℃｜保持 %ss｜RPM %s→%s｜原因 %s\n' \
+      "$(date '+%F %T')" "$peak" "$temp" "$secs" "${rpm0:-?}" "$rpm_now" "$why" >> "$REPORT"
+    nlog info "✅ FanBoost 已交还 EC" "峰值 ${peak}℃ → 现在 ${temp}℃｜保持 ${secs}s｜RPM ${rpm0:-?}→${rpm_now}" \
+      --component laptop-fan --persona anna \
+      --points "$why；温度已降到 Windows/EC 能独立接手的水平（交还线 ${HANDOVER_TEMP}℃）；FanBoost 共保持 ${secs}s" \
+      --advice "后续由 EC/Windows 自动调度接管；再次上到 ${T_PANIC}℃ 我会立即重新满速"
+    if [ "$owner" = "us" ]; then restore_now "$pid"; else log "FanBoost 由守护进程持有（owner=daemon）⇒ 不做 auto，交回守护进程阈值逻辑"; fi
+    st_clear; exit 0; }
+  # ① 交还判定优先：连续 HANDOVER_TICKS 拍 ≤ HANDOVER_TEMP（先生令：不立刻停，等 Windows 能接手）
+  if [ "$hold70" -ge "$HANDOVER_TICKS" ]; then
+    handover "温度已降到 ${temp}℃ ≤ 交还线 ${HANDOVER_TEMP}℃（连续 ${hold70} 拍）"
+  fi
+  # ⑤ 兜底交还：保持过久且已明显降温（≤ T_PANIC-10），避免无限占着 FanBoost
+  if [ "$secs" -ge "$MAX_HOLD_SECS" ] && [ "$temp" -le $(( T_PANIC - 10 )) ]; then
+    handover "FanBoost 已保持 ${secs}s（≥${MAX_HOLD_SECS}s）且已降到 ${temp}℃"
+  fi
+  # ② 降温报告（只报一次，**不交还**）
+  if [ "$cool_ticks" -ge "$COOL_TICKS" ] && [ "${rep:-0}" != "1" ]; then
     rpm_now=$(read_rpm)
     d1=$(( peak - temp )); d2=$(( temp0 - temp ))
-    log "降温达标：峰值 ${peak}℃ → ${temp}℃（-${d1}℃），起点 ${temp0}℃（-${d2}℃），用时 ${secs}s，RPM ${rpm0:-?}→${rpm_now}"
+    log "降温达标：峰值 ${peak}℃ → ${temp}℃（-${d1}℃），起点 ${temp0}℃（-${d2}℃），用时 ${secs}s，RPM ${rpm0:-?}→${rpm_now}（FanBoost 继续保持，等 ≤${HANDOVER_TEMP}℃ 再交还）"
     printf '[%s] 高温事件：峰值 %s℃ → %s℃（降 %s℃）｜起点 %s℃（降 %s℃）｜用时 %ss｜FanBoost %s｜RPM %s→%s｜duty CPU %s/GPU %s\n' \
       "$(date '+%F %T')" "$peak" "$temp" "$d1" "$temp0" "$d2" "$secs" "$(boost_state_now "$b751")" "${rpm0:-?}" "$rpm_now" "$dc" "$dg" >> "$REPORT"
     nlog alert "✅ FanBoost 降温报告" "峰值 ${peak}℃ → 现在 ${temp}℃（降 ${d1}℃）｜起点 ${temp0}℃｜用时 ${secs}s｜RPM ${rpm0:-?}→${rpm_now}" \
       --persona anna --sticky --no-sound \
       --points "启动时 ${temp0}℃，峰值 ${peak}℃，回落到 ${temp}℃（比峰值低 ${d1}℃，比起点低 ${d2}℃）；FanBoost 持续 ${secs}s；转速 ${rpm0:-?} → ${rpm_now} RPM" \
       --cause "GPU 达到 ${T_PANIC}℃ 触发 FanBoost 满速（+ route.sh 同步降算力档）" \
-      --advice "已汇报完毕；若还要更凉可把安静的 cpu_scale/gpu_scale 再调低"
-    [ "$owner" = "us" ] && restore_now "$pid"
-    st_clear; exit 0
+      --advice "按先生令 FanBoost 此刻**不交还**，继续保持到 ≤${HANDOVER_TEMP}℃（Windows/EC 能独立接手）再移交；届时我再发一条「已交还」通知"
+    st_save 1; exit 0
   fi
-  if [ "$secs" -ge "$GIVEUP_SECS" ]; then
+  # ③ 超过 GIVEUP_SECS 仍未降（只报一次；FanBoost 继续保持，不再交还）
+  if [ "$secs" -ge "$GIVEUP_SECS" ] && [ "${gu:-0}" != "1" ]; then
     rpm_now=$(read_rpm); d1=$(( peak - temp ))
-    log "⚠️ FanBoost 后温度未降：仍在 ${temp}℃（峰值 ${peak}℃），已 ${secs}s"
+    log "⚠️ FanBoost 后温度未降：仍在 ${temp}℃（峰值 ${peak}℃），已 ${secs}s（FanBoost 继续保持）"
     printf '[%s] ⚠️ 高温未降：峰值 %s℃ → %s℃（仅降 %s℃）｜用时 %ss｜FanBoost %s｜RPM %s→%s\n' \
       "$(date '+%F %T')" "$peak" "$temp" "$d1" "$secs" "$(boost_state_now "$b751")" "${rpm0:-?}" "$rpm_now" >> "$REPORT"
     nlog critical "🔥 FanBoost 已开但温度未降" "GPU 仍 ${temp}℃（峰值 ${peak}℃，已 ${secs}s），转速 ${rpm_now} RPM" \
       --persona kagemusha \
-      --points "峰值 ${peak}℃，当前 ${temp}℃，${secs}s 内只降了 ${d1}℃；RPM ${rpm0:-?} → ${rpm_now}" \
+      --points "峰值 ${peak}℃，当前 ${temp}℃，${secs}s 内只降了 ${d1}℃；RPM ${rpm0:-?} → ${rpm_now}；按先生令 FanBoost 继续保持，降到 ${HANDOVER_TEMP}℃ 才交还" \
       --cause "环境温度高/进风口受阻/负载过重，风扇已满速仍压不住" \
       --advice "降低负载（停掉游戏本上的推理任务），或抬高机身、清理进风口"
-    [ "$owner" = "us" ] && restore_now "$pid"
-    st_clear; exit 0
+    st_save "${rep:-0}" 1; exit 0
   fi
-  st_set "phase=panic" "temp0=$temp0" "peak=$peak" "t0=$t0" "owner=$owner" "rpm0=${rpm0:-}" "cool_ticks=$cool_ticks"
-  log "高温中：${temp}℃（峰值 ${peak}℃，起点 ${temp0}℃，已 ${secs}s，cool_ticks=$cool_ticks）"
+  st_save
+  log "高温中：${temp}℃（峰值 ${peak}℃，起点 ${temp0}℃，已 ${secs}s，cool_ticks=$cool_ticks，hold70=$hold70）"
   exit 0
 fi
 
@@ -219,7 +251,7 @@ if [ -n "${p_epoch:-}" ]; then
       --points "峰值 ${peak}℃，现在 ${temp}℃；转速 ${rpm0} RPM；duty CPU ${dc}/GPU ${dg}；FanBoost 位 0x751=${b751:-未知}（守护进程自己开的）" \
       --cause "GPU 温度触达 t_panic=${T_PANIC}℃（安静档压不住），由 FanPolicy 守护进程判定并满速" \
       --advice "已满速 + route.sh 同步降算力档；温度回落后我再发一条「降温报告」告知降了多少度"
-    st_set "phase=panic" "temp0=$peak" "peak=$peak" "t0=$p_epoch" "owner=daemon" "rpm0=$rpm0" "cool_ticks=0"
+    st_set "phase=panic" "temp0=$peak" "peak=$peak" "t0=$p_epoch" "owner=daemon" "rpm0=$rpm0" "cool_ticks=0" "reported=0" "hold70=0" "gaveup=0"
     exit 0
   fi
 fi
@@ -241,7 +273,7 @@ if [ "$temp" -ge "$T_PANIC" ]; then
       --cause "GPU 温度触达 t_panic=${T_PANIC}℃（安静档 29%/30% 在 ${sm}MHz 下压不住）" \
       --advice "已自动满速 + 降算力档；回落后我再发一条「降温报告」告知降了多少度"
   fi
-  st_set "phase=panic" "temp0=$temp" "peak=$temp" "t0=$(now)" "owner=$owner" "rpm0=$rpm0" "cool_ticks=0"
+  st_set "phase=panic" "temp0=$temp" "peak=$temp" "t0=$(now)" "owner=$owner" "rpm0=$rpm0" "cool_ticks=0" "reported=0" "hold70=0" "gaveup=0"
   echo "$(now)" > "$EVENT_TS"
   exit 0
 fi
