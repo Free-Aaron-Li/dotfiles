@@ -1,6 +1,7 @@
 /**
  * data-monitor 网页网关（Worker 名 `gateway`）
- * 入口：https://gateway.data-monitor.workers.dev （账号 workers.dev 子域 = data-monitor，2026-09-27 先生设）
+ * 入口：https://gateway.xshky.org （主入口，先生自有域 xshky.org 的 Worker 自定义域，2026-09-27 绑定；国内可直连）
+ *       备用：https://gateway.data-monitor.workers.dev （*.workers.dev 在国内被墙，仅境外/排障用）
  * 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ Worker 名 `gateway`；后续新增网页挂在本网关路径下，
  *       一次登录即可服务所有网页（账户层在网关，不在各网页）。
  *

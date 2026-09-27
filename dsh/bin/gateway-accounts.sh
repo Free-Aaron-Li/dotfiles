@@ -33,7 +33,8 @@
 #   ③ 传输中：本脚本把口令写进 600 的临时文件，用 curl 的 `--data-urlencode 名字@文件`
 #      ⇒ 口令**不进 argv**（ps 看不到）、不进终端输出、脚本自己也不打印。
 #
-# 环境变量：GATEWAY_BASE（默认 https://gateway.data-monitor.workers.dev）
+# 环境变量：GATEWAY_BASE（默认 https://gateway.xshky.org —— 先生自有域，国内可直连；
+#           旧域 https://gateway.data-monitor.workers.dev 在国内被墙，只在境外/排障时用它）
 #           GATEWAY_ADMIN_USER（默认 xsh：用它做管理员登录，口令读卷内 web-accounts-<它>.txt）
 #           CRED_KEYS_DIR（默认 /Volumes/keys/ecas）、GATEWAY_CRED_KEYCHAIN
 # 依赖：bash、curl、python3。**不再依赖 npx/wrangler/KV**。
@@ -41,7 +42,7 @@ set -u
 
 KEYS_DIR="${CRED_KEYS_DIR:-/Volumes/keys/ecas}"   # 明文只许在卷内
 SYNC_SH="${GATEWAY_SYNC_SH:-$HOME/.files/dsh/bin/cred-keys-sync.sh}"
-GATEWAY_BASE="${GATEWAY_BASE:-https://gateway.data-monitor.workers.dev}"
+GATEWAY_BASE="${GATEWAY_BASE:-https://gateway.xshky.org}"
 ADMIN_USER="${GATEWAY_ADMIN_USER:-xsh}"
 CRED_KEYCHAIN="${GATEWAY_CRED_KEYCHAIN:-$HOME/.files/dsh/bin/cred-keychain.sh}"
 MIN_PW=8
