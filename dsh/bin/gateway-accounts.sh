@@ -10,6 +10,7 @@
 #   new <用户名> [--admin] [--len N]         新建账户 + **自动生成随机口令**并双存（终端只打印读取路径，不回显）
 #   reset <用户名> [--len N]                 重置为新的随机口令（强制首登改密 + 会话世代 +1）并双存
 #   verify <用户名>                          真实登录探测（只报 HTTP 状态，不显示口令）
+#   trylogin <用户名>                        用「你现场输入的口令」做真实登录探测（不回显、不进 argv/上下文；会报告长度与非 ASCII 字符数）
 #   passwd <用户名> [--force-change]          改口令（会话世代 +1 ⇒ 该账户已发出的 cookie 立即失效）
 #   list                                     列出账户（用户名/角色/状态/创建日，不含任何口令信息）
 #   disable <用户名> | enable <用户名>        停用/启用（停用同时踢掉既有会话）
@@ -307,6 +308,35 @@ cmd_verify() {  # 真实登录探测：值经 CRED_VALUE 环境变量、输出�
     esac'
 }
 
+cmd_trylogin() {  # 用现场输入的口令做真实登录：口令只经环境变量给子进程，不回显、不进 argv/上下文
+  local u; u="$(lower "${1:-}")"
+  [ -n "$u" ] || die "trylogin 需要用户名"
+  kv_exists "acct:$u" || die "账户 $u 不存在"
+  local pw pw2
+  printf '请输入 %s 的口令（输入时不回显）：' "$u" >&2
+  read -r -s pw; printf '\n' >&2
+  printf '再输一遍确认：' >&2
+  read -r -s pw2; printf '\n' >&2
+  [ -n "$pw" ] || die "口令为空"
+  [ "$pw" = "$pw2" ] || die "两次输入不一致（输入法/大小写/空格）"
+  local nonascii
+  nonascii="$(printf '%s' "$pw" | LC_ALL=C tr -d '\000-\177' | wc -c | tr -d ' ')"
+  printf '本次输入：%s 字符，其中非 ASCII %s 个%s\n' "${#pw}" "$nonascii" \
+    "$([ "$nonascii" != 0 ] && printf ' ⚠️ 含全角/非 ASCII 字符（中文输入法没关？）' || true)"
+  GATEWAY_USER="$u" GATEWAY_PW="$pw" GATEWAY_BASE="$GATEWAY_BASE" bash -c '
+    out="$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" -X POST "$GATEWAY_BASE/login" \
+      -H "Content-Type: application/x-www-form-urlencoded" -H "Origin: $GATEWAY_BASE" \
+      --data-urlencode "username=$GATEWAY_USER" --data-urlencode "password=$GATEWAY_PW")"
+    code="${out%% *}"; loc="${out#* }"
+    case "$code" in
+      302) printf "  ✓ 这次输入能被接受（302 → %s）⇒ 口令本身没问题，浏览器那边八成是自动填充/缓存\n" "$loc" ;;
+      401) printf "  ✗ 这次输入被拒（401）⇒ 与账户里存的不一致（多为输入法全角、空格、多/少字符）\n" ;;
+      429) printf "  ! 触发登录限速（429），等 15 分钟再试\n" ;;
+      *)   printf "  ? 意外响应：%s\n" "$out" ;;
+    esac'
+  unset pw pw2
+}
+
 cmd_selftest() {
   local ok=0 fail=0
   check() { if [ "$2" = "$3" ]; then printf '  ✓ %s\n' "$1"; ok=$((ok+1)); else printf '  ✗ %s（期望 %s，得到 %s）\n' "$1" "$3" "$2"; fail=$((fail+1)); fi; }
@@ -338,6 +368,9 @@ print(base64.urlsafe_b64encode(h).decode().rstrip("="))')"
   [ "$fail" = 0 ]
 }
 
+# 忽略以 # 开头的参数：把用法示例连同行尾注释一起粘贴时，注释会被 shell 当成参数传进来
+_keep=(); for _a in "$@"; do case "$_a" in \#*) ;; *) _keep+=("$_a") ;; esac; done; set -- "${_keep[@]}"
+
 [ $# -ge 1 ] || { usage; exit 1; }
 cmd="$1"; shift
 case "$cmd" in
@@ -345,6 +378,7 @@ case "$cmd" in
   new)      cmd_new "$@" ;;
   reset)    cmd_reset "$@" ;;
   verify)   cmd_verify "$@" ;;
+  trylogin) cmd_trylogin "$@" ;;
   passwd)   cmd_passwd "$@" ;;
   list)     cmd_list "$@" ;;
   disable)  cmd_toggle "${1:-}" disable ;;

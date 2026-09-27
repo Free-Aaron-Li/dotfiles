@@ -418,11 +418,15 @@ export default {
       if (rl.n >= LOGIN_MAX_FAIL) return html(pageLogin('失败次数过多，请 15 分钟后再试'), 429);
 
       const form = await request.formData();
-      const username = String(form.get('username') || '').trim().toLowerCase();
+      // NFKC 归一：中文输入法/全角状态打出的 ｘｓｈ 会被折成 xsh，避免「用户名或口令不正确」的无谓误判
+      const username = String(form.get('username') || '').normalize('NFKC').trim().toLowerCase();
       const password = String(form.get('password') || '');
       const acc = await getAccount(env, username);
       if (!acc || acc.disabled || !(await checkPassword(acc, password))) {
         await rlBump(env, ip, rl);
+        // 仅记用户名与输入特征（绝不记口令），便于 wrangler tail 定位浏览器侧输入问题
+        console.log('LOGIN-FAIL', JSON.stringify({ user: username, len: password.length,
+          nonascii: /[^\x20-\x7e]/.test(password), ua: String(request.headers.get('user-agent') || '').slice(0, 70) }));
         return html(pageLogin('用户名或口令不正确'), 401);
       }
       try { await env.ACCOUNTS.delete('rl:' + ip); } catch { /* 限速键过期即等价 */ }
