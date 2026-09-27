@@ -10,7 +10,7 @@
 #           不再停游戏本 ollama（旧行为：切 Mac 算力 + 停游戏本），也不再降级到 Mac 主算力。
 #   mac：先生玩游戏/显存被占时的**降级档**，纯本机 Mac 算力（兜底也指回 Mac）→ 绝不抢游戏本显存。
 #   08:00：无论是否有会话，恢复白天全功率（并解除 GPU 限频）
-# 用法: hindsight-route.sh day | night | night-force | mac | quiet-on | quiet-off | watch | status
+# 用法: hindsight-route.sh day | night | night-force | mac | quiet-on [小时数] | quiet-off | watch | status
 set -u
 MODE="${1:-status}"
 GPU_CAPPED=""; [ -f "$HOME/.dsh/laptop-gpu-capped" ] && GPU_CAPPED=1
@@ -102,16 +102,87 @@ VRAM_FREE_LIMIT=1500   # MiB：超过视为游戏/其它程序占用显存
 laptop_vram_used(){
   ssh_l 'nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits' | tr -d '\r' | head -1 | tr -dc '0-9'
 }
+# ★ 2026-09-27 先生令 A（白天必须回归 Windows 自动调度）：强制安静不再无限期。
+#   标记首行 = 到期 epoch（默认下一个 WIN_END 点，即 ${WIN_END}:00）；到点自动清除并交还风扇/GPU/路由。
+#   旧格式（无戳）一律视为已过期 —— 绝不允许再出现「白天还是安静模式」。
+quiet_force_expiry(){ head -1 "$QUIET_FORCE" 2>/dev/null | tr -dc '0-9'; }
+quiet_force_active(){
+  [ -f "$QUIET_FORCE" ] || return 1
+  local e; e=$(quiet_force_expiry)
+  case "$e" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$(date +%s)" -lt "$e" ]
+}
+quiet_force_default_until(){   # 下一个 WIN_END 点（本地时间）
+  local t; t=$(date -v$((WIN_END))H -v0M -v0S +%s)
+  [ "$t" -le "$(date +%s)" ] && t=$(date -v$((WIN_END))H -v0M -v0S -v+1d +%s)
+  echo "$t"
+}
+quiet_force_sweep(){           # watch 每拍调用；幂等，无标记零开销
+  [ -f "$QUIET_FORCE" ] || return 0
+  quiet_force_active && return 0
+  rm -f "$QUIET_FORCE"
+  log "强制安静已到点（$(date '+%F %T')）→ 已清除标记：白天交还 Windows 自动调度"
+  nlog info "白天已恢复 Windows 自动调度" "强制安静到点自动解除：风扇交还官方栈、GPU 解除限频、路由回 day 档" --persona anna --cause "quiet-on 默认只到 ${WIN_END}:00（本次已完成）"
+  return 0
+}
 mac_local_ready(){
   curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version && return 0
-  launchctl kickstart -k "gui/$(id -u)/com.user.ollama.serve" >/dev/null 2>&1
-  local i
+  local dom="gui/$(id -u)/com.user.ollama.serve" i
+  # 路径 1：launchd 作业（常态不常驻 ⇒ 需要时 enable + bootstrap + kickstart）
+  if ! launchctl print "$dom" >/dev/null 2>&1; then
+     launchctl enable "$dom" >/dev/null 2>&1
+     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.ollama.serve.plist" >/dev/null 2>&1
+  fi
+  launchctl kickstart -k "$dom" >/dev/null 2>&1
   for i in 1 2 3 4 5; do
     sleep 2
-    curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version && { log "已就绪本机 Mac ollama（本机算力档）"; return 0; }
+    curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version       && { log "已就绪本机 Mac ollama（launchd 作业）"; : > "$HOME/.dsh/mac-ollama-ours"; return 0; }
+  done
+  # 路径 2：直接后台起。
+  #   ★ 2026-09-27 实测：本 agent 上下文不在 Aqua 会话里，`launchctl bootstrap gui/501 <plist>`
+  #   必定 `Bootstrap failed: 5: Input/output error`（连跑 /bin/echo 的测试 plist 也一样），
+  #   所以「按需拉起 Mac ollama」只能靠直接 spawn（python3 start_new_session 脱离作业进程组，避免被回收）。
+  if ! launchctl print "$dom" >/dev/null 2>&1; then
+     if command -v python3 >/dev/null 2>&1; then
+        python3 - "$HOME" <<'PYSPAWN' >>"$HOME/.dsh/logs/ollama-serve.log" 2>&1
+import os, subprocess, sys
+home = sys.argv[1]
+subprocess.Popen([os.path.join(home, ".local/bin/ollama"), "serve"],
+                 stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr,
+                 start_new_session=True)
+PYSPAWN
+        pgrep -f "$HOME/.local/bin/ollama serve" | tail -1 > "$HOME/.dsh/mac-ollama.pid"
+     else
+        nohup "$HOME/.local/bin/ollama" serve >> "$HOME/.dsh/logs/ollama-serve.log" 2>&1 &
+        echo $! > "$HOME/.dsh/mac-ollama.pid"
+     fi
+     log "launchd 拉不动（非 Aqua 会话）⇒ 已直接后台启动 Mac ollama（pid $(cat "$HOME/.dsh/mac-ollama.pid" 2>/dev/null)）"
+  fi
+  for i in 1 2 3 4 5; do
+    sleep 2
+    curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version       && { log "已就绪本机 Mac ollama（直起进程）"; : > "$HOME/.dsh/mac-ollama-ours"; return 0; }
   done
   log "⚠️ 本机 Mac ollama 不可用（降级失败）"
   return 1
+}
+mac_local_stop_if_ours(){   # 用完归还：只停「我们按需拉起的」Mac ollama，绝不动先生自己起的
+  [ -f "$HOME/.dsh/mac-ollama-ours" ] || return 0
+  rm -f "$HOME/.dsh/mac-ollama-ours" "$HOME/.dsh/laptop-game-mac.notified"
+  local dom="gui/$(id -u)/com.user.ollama.serve" pid i
+  launchctl bootout "$dom" >/dev/null 2>&1
+  launchctl disable "$dom" >/dev/null 2>&1
+  if [ -f "$HOME/.dsh/mac-ollama.pid" ]; then
+     pid=$(cat "$HOME/.dsh/mac-ollama.pid" 2>/dev/null)
+     case "$pid" in
+       ''|*[!0-9]*) ;;
+       *) kill "$pid" 2>/dev/null
+          for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null ;;
+     esac
+     rm -f "$HOME/.dsh/mac-ollama.pid"
+  fi
+  log "已停「按需拉起」的本机 Mac ollama（回到 Mac 不常驻的常态）"
+  nlog info "本机 Mac ollama 已停（按需用完归还）" "游戏/降级结束且路由已离开 mac 档 → 停掉我们按需拉起的 Mac ollama" --persona anna
 }
 route_switch_ok(){   # 路由切换防抖 300s，避免游戏开关导致 daemon 反复 kickstart
   local now_ts last
@@ -283,8 +354,12 @@ wake_up(){
   log "⚠️ 游戏本启动触发连续 3 次失败（游戏本 08:00 自带兜底任务仍会拉起服务）"
 }
 case "$MODE" in
-  quiet-on)  : > "$QUIET_FORCE"; cool_down; log "强制安静：已开（窗口外也保持 night 档 + GPU 限频 900MHz）" ;;
-  quiet-off) rm -f "$QUIET_FORCE"; wake_up; log "强制安静：已关（恢复 day 档满功率）" ;;
+  quiet-on)  QU_UNTIL=$(quiet_force_default_until)
+             case "${2:-}" in ''|*[!0-9]*) ;; *) QU_UNTIL=$(( $(date +%s) + ${2} * 3600 )) ;; esac
+             printf '%s\n' "$QU_UNTIL" > "$QUIET_FORCE"
+             cool_down
+             log "强制安静：已开（至 $(date -r "$QU_UNTIL" '+%m-%d %H:%M')；窗口外也保持 night 档 + GPU 限频）" ;;
+  quiet-off) rm -f "$QUIET_FORCE"; wake_up; log "强制安静：已关（恢复 day 档满功率 + 交还 Windows 自动调度）" ;;
   day)       wake_up ;;
   night-force) cool_down ;;
   night)
@@ -297,6 +372,7 @@ case "$MODE" in
      uidle=$(user_idle_secs); sidle=$(session_idle_secs); hbusy=$(hindsight_busy)
      up=0; curl -s -o /dev/null -m 4 http://10.10.10.13:11434/api/version 2>/dev/null && up=1
      [ "$up" = "1" ] && rm -f "$HOME/.dsh/laptop-game-pause.flag"
+     quiet_force_sweep   # ★ 先生令 A：强制安静到点自动解除（默认到 ${WIN_END}:00）
      # ★ 2026-09-26 先生令配套：先生玩游戏（桌面开关写旗标）时立刻解除 GPU 限频，绝不拖慢游戏
      gaming=0
      if [ "$up" = "1" ] && { in_window || [ -f "$HOME/.dsh/laptop-gpu-capped" ]; }; then
@@ -312,14 +388,14 @@ case "$MODE" in
      #   扇随官方「系统自动主导」。两个入口幂等：无标记零 ssh，已接管只多一次 tasklist。
      if [ "$up" = "1" ]; then
         if [ "$gaming" = "1" ]; then fan_auto_ensure
-        elif in_window || [ -f "$QUIET_FORCE" ]; then fan_quiet_ensure
+        elif in_window || quiet_force_active; then fan_quiet_ensure
         else fan_auto_ensure; fi
      fi
      # ★ 2026-09-26 先生令（night 档仍用游戏本 + 大幅降噪）：窗口内一律 night 档（低并发 + GPU 限频 900MHz），
      #   窗口外一律 day 档（满功率）；先生的游戏旗标优先（游戏时既不降频、也不切档）。
      if [ "$gaming" = "0" ] && ! in_quiet; then
-        if in_window || [ -f "$QUIET_FORCE" ]; then
-           [ -f "$QUIET_FORCE" ] && ! in_window && log "强制安静中（quiet-on）→ 窗口外也保持 night 档 + 限频"
+        if in_window || quiet_force_active; then
+           quiet_force_active && ! in_window && log "强制安静中（quiet-on）→ 窗口外也保持 night 档 + 限频"
            is_night_route || { [ "$hbusy" = "0" ] && route_switch_ok && apply_route night \
               && log "窗口内 → 已切 night 档（游戏本 + 低并发 2 路 + GPU 限频）"; }
            [ "$up" = "1" ] && { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || laptop_quiet_clocks; }
@@ -328,6 +404,8 @@ case "$MODE" in
            [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && laptop_full_clocks
         fi
      fi
+     # ★ 先生令 B 的收尾：游戏/降级结束且路由已离开 mac 档 ⇒ 停掉我们按需拉起的 Mac ollama
+     if [ "$gaming" = "0" ] && ! is_mac_route; then mac_local_stop_if_ours; fi
      # ★ 限频粘性看门狗（任何分支之后都跑一次）：标记说「已限频」但实测 SM 很高 ⇒ 补锁
      laptop_clock_watchdog "$up"
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
@@ -348,12 +426,30 @@ case "$MODE" in
      #   + 解除 GPU 限频（把 GPU 完整让给游戏）；游戏结束（旗标消失）由下面的恢复块自动拉起 daemon。
      if [ "$gaming" = "1" ]; then
         laptop_nostart_set
+        # ★ 2026-09-27 先生令 B（原问「要不要改成玩游戏时临时拉起 Mac ollama、结束再停」⇒ 可以）：
+        #   游戏期间把记忆处理挪到**本机 Mac 算力档**（纯 Mac，绝不碰游戏本显存）；游戏结束自动停掉 Mac ollama。
+        if mac_local_ready; then
+           : > "$HOME/.dsh/mac-ollama-ours"     # 标记：这台 Mac ollama 是我们按需拉起的
+           is_mac_route || { route_switch_ok && apply_route mac; }
+           if [ -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
+              launchctl enable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+              launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.user.hindsight.daemon.plist" >/dev/null 2>&1
+              rm -f "$HOME/.dsh/hindsight-daemon-paused"
+           fi
+           if [ ! -f "$HOME/.dsh/laptop-game-mac.notified" ]; then
+              : > "$HOME/.dsh/laptop-game-mac.notified"
+              log "游戏模式（先生桌面开关）→ 不碰游戏本，记忆处理挪到本机 Mac（mac 档）"
+              nlog info "游戏模式：记忆处理已挪到本机 Mac" "桌面开关检测到游戏模式 → 绝不抢游戏本显存；本机 Mac ollama 已按需拉起，游戏结束自动停" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在" --advice "退出游戏后自动切回 day 档并停掉 Mac ollama"
+           fi
+           exit 0
+        fi
+        # Mac 拉不起来 ⇒ 退回旧行为：停 daemon（本机零推理，绝不落云端）
         if [ ! -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
            launchctl disable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
            launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
            : > "$HOME/.dsh/hindsight-daemon-paused"
-           log "游戏模式（先生桌面开关）→ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
-           nlog warn "游戏模式：已停 hindsight daemon" "桌面开关检测到游戏模式 → daemon 停用，记忆处理暂停（不会改走云端）" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在" --advice "退出游戏后自动恢复；也可手动跑 hindsight-route.sh watch"
+           log "游戏模式（先生桌面开关）→ Mac ollama 不可用 ⇒ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
+           nlog warn "游戏模式：已停 hindsight daemon" "桌面开关检测到游戏模式；本机 Mac ollama 拉起失败 ⇒ daemon 停用，记忆处理暂停（不会改走云端）" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在；mac_local_ready 失败" --advice "退出游戏后自动恢复；也可手动跑 hindsight-route.sh watch"
         fi
         exit 0
      fi
@@ -462,12 +558,13 @@ case "$MODE" in
      else
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;
-  status)    QF=""; [ -f "$QUIET_FORCE" ] && QF="｜强制安静：开（窗口外也保持 night 档 + 限频）"
+  status)    QF=""; if quiet_force_active; then QF="｜强制安静：开（至 $(date -r "$(quiet_force_expiry)" '+%m-%d %H:%M')，窗口外也保持 night 档 + 限频）"; fi
+             [ -f "$HOME/.dsh/mac-ollama-ours" ] && QF="$QF｜本机 Mac ollama：按需拉起中（用完归还）"; [ -f "$QUIET_FORCE" ] && QF="｜强制安静：开（窗口外也保持 night 档 + 限频）"
              echo "当前档位: $(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" | cut -d= -f2)${GPU_CAPPED:+（游戏本 GPU 限频中）}"
              MC=$(grep -E '^HINDSIGHT_API_LLM_MAX_CONCURRENT=' "$ENV" | cut -d= -f2)
              echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)｜并发 ${MC:-默认 32（该档未设并发上限）}"
              echo "先生消息空闲: $(user_idle_secs)s（启动阈值 ${ACTIVE_LIMIT}s）｜ 会话日志空闲: $(session_idle_secs)s（停机阈值 ${STOP_AFTER}s）"
              in_window && echo "当前：窗口内（${WIN_START}-${WIN_END} 点）" || echo "当前：窗口外" ;;
-  *) echo "用法: $0 day|night|night-force|mac|quiet-on|quiet-off|watch|status" >&2; exit 2 ;;
+  *) echo "用法: $0 day|night|night-force|mac|quiet-on [小时数]|quiet-off|watch|status" >&2; exit 2 ;;
 esac
 exit 0
