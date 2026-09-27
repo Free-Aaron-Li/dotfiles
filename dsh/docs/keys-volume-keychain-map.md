@@ -11,7 +11,7 @@
 |---|---|
 | 密钥卷 → 钥匙串（整份文件） | 卷内相对路径 `R` ⇒ 服务名 **`keys/R`**；一份文件超过 3600 字节分片时另加 **`#1..#N`**（纯数字后缀 = 分片号，与字段名区分） |
 | 密钥卷 → 钥匙串（字段级键值对） | 同一份文件里的每个秘密字段 ⇒ 服务名 **`keys/R#<字段名>`**（字段本身超 3600 字节再分片 ⇒ `keys/R#<字段名>#1..#N`） |
-| 个人 keys → 钥匙串 | `~/doc/personal_files/keys/<文件名>` ⇒ 服务名 **`keys/<文件名>`**（既有 `cred-keys-sync.sh`，两套互不冲突：卷内条目是 `keys/<目录>/<文件>`） |
+| 个人 keys → 钥匙串 | 卷内 `personal/`、`cloudflare/`、`ecas/` 下的个人条目 ⇒ 服务名 **`keys/<文件名>`**（短服务名例外：`cf-api-token`、`web-gateway/session-secret`）；工具 `cred-keys-sync.sh`（清单驱动，卷内 `rel` 字段）。**2026-09-27 起明文只在卷内**：原 `~/doc/personal_files/keys/` 已迁入并删除（事故 #309） |
 | 钥匙串读取 | `security find-generic-password -s <服务名> -w`（值不进 argv） |
 
 为什么保留「整份文件」条目：它是逐字节还原（`restore`）的唯一通道，已演练通过；字段级条目只是让「取口令」变成统一键值对，不替代整份备份。
@@ -106,7 +106,7 @@
 | 字段解析器（TOML/JSON/YAML/ENV/单值；只输出名字与长度，值经 stdout） | `~/.files/dsh/bin/keys-volume-fields.py` |
 | 收录清单（行格式 `<相对路径> [\| policy=secrets\|all\|blob] [\| key=<单值字段名>]`，可注释） | `~/.files/dsh/keys-volume-keychain.list`（600） |
 | 状态清单（只记服务名/编码/分片/字节/mtime/字段名，**不记值、不记值的摘要**） | `~/.files/dsh/keys-volume-keychain.json`（600） |
-| 卷内文件 ⇄ 钥匙串 的个人那套 | `~/.files/dsh/bin/cred-keys-sync.sh` + `~/doc/personal_files/keys/.keychain-sync.json` |
+| 卷内文件 ⇄ 钥匙串 的个人那套 | `~/.files/dsh/bin/cred-keys-sync.sh` + **`/Volumes/keys/.keychain-sync.json`**（卷根，600；只记元数据） |
 
 ```bash
 S=~/.files/dsh/bin/cred-keys-volume-sync.sh

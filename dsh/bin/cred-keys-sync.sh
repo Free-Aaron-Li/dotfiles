@@ -1,31 +1,34 @@
 #!/bin/bash
-# cred-keys-sync.sh — 隐私条目「双存」同步：keys/ 目录 ⇄ macOS 钥匙串
+# cred-keys-sync.sh — 隐私条目「双存」同步：加密卷 /Volumes/keys ⇄ macOS 钥匙串
 #
 # 依据：先生 2026-09-27 令「这个密钥同时也在 keys/ 中存一个备份。keys/ 目前已经存储了很多
 #       隐私信息了，同步存入钥匙串；注意后续说到的隐私信息都同步完成这两项操作。」
+#       + 先生 2026-09-27 纠正「keys 说的是 /Volumes/keys，任何密码不允许存在非挂载卷 keys 以外的地方」
 #       + ~/.dsh/AGENTS.md §5「凭据与密钥铁律」。
 #
-#   双存 = ① macOS 钥匙串（服务名见清单）② ~/doc/personal_files/keys/<名>（权限 600）
-#   本脚本任何输出都不包含值；清单只记「名字 / 服务名 / 编码 / 字节数 / 是否补尾换行」，
+#   双存 = ① macOS 钥匙串（服务名见清单）② /Volumes/keys/<相对路径>（加固卷内，权限 600）
+#   ⚠️ 明文只许存放在 **已挂载的 /Volumes/keys 卷内**；卷外（含 ~/doc、~/env、工作区、/tmp）一律禁止。
+#   本脚本任何输出都不包含值；清单只记「名字 / 相对路径 / 服务名 / 编码 / 字节数 / 是否补尾换行」，
 #   不记值、也不记值的摘要（低熵口令的摘要可被暴力反推）。
 #
 # 子命令：
-#   sync                     把 keys/ 下每个文件同步进钥匙串（缺失即写入、内容不同即更新）
-#   check                    只报告双向状态（文件在不在 / 钥匙串在不在 / 是否一致）
-#   export <服务名> <文件名>  钥匙串 → keys/<文件名>（keys/ 侧备份；写 600）
-#   put <文件路径>            单个文件 → 钥匙串（同 sync 的单项版本）
-#   del <服务名> [--keep-file] 删除钥匙串条目 + 清单条目（默认连 keys/ 文件一起删）
-#   ls                       列出清单内容（不含值）
-#   selftest                 自检（临时目录 + 假条目，跑完自删）
+#   sync                      按清单把卷内文件同步进钥匙串（缺失即写入、内容不同即更新）
+#   check                     只报告双向状态（文件在不在 / 钥匙串在不在 / 是否一致）
+#   export <服务名> <相对路径> 钥匙串 → 卷内文件（写 600；已登记的条目自动用其登记路径）
+#   put <文件路径>             单个文件 → 钥匙串 + 登记进清单（新条目走它）
+#   del <服务名> [--keep-file] 删除钥匙串条目 + 清单条目（默认连卷内文件一起删）
+#   ls                        列出清单内容（不含值）
+#   selftest                  自检（临时目录 + 假条目，跑完自删）
 #
-# 例：bash ~/.files/dsh/bin/cred-keys-sync.sh sync
-#     bash ~/.files/dsh/bin/cred-keys-sync.sh export cf-api-token cf-api-token.txt
+# 例：bash ~/.files/dsh/bin/cred-keys-sync.sh ls
+#     bash ~/.files/dsh/bin/cred-keys-sync.sh put "/Volumes/keys/ecas/ecas-api-token.txt"
+#     bash ~/.files/dsh/bin/cred-keys-sync.sh check
 set -u
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 # 路径在运行时解析（允许子命令/selftest 通过环境变量改向）
 resolve_paths() {
-  KEYS_DIR="${CRED_KEYS_DIR:-$HOME/doc/personal_files/keys}"
+  KEYS_DIR="${CRED_KEYS_DIR:-/Volumes/keys}"
   MANIFEST="${CRED_KEYS_MANIFEST:-$KEYS_DIR/.keychain-sync.json}"
 }
 resolve_paths
@@ -68,7 +71,7 @@ if p.exists():
 print(svc or ("keys/" + name))
 PY
 }
-mf_list() { # 列出清单：name<TAB>service<TAB>encoding<TAB>bytes<TAB>had_nl
+mf_list() { # 列出清单：name<TAB>service<TAB>encoding<TAB>bytes<TAB>had_nl<TAB>rel
   [ -f "$MANIFEST" ] || return 0
   python3 - "$MANIFEST" <<'PY'
 import json, sys, pathlib
@@ -79,7 +82,8 @@ except Exception:
     items = {}
 for k, v in sorted(items.items()):
     print("\t".join([k, v.get("service", ""), v.get("encoding", "literal"),
-                     str(v.get("bytes", 0)), "true" if v.get("had_trailing_nl") else "false"]))
+                     str(v.get("bytes", 0)), "true" if v.get("had_trailing_nl") else "false",
+                     v.get("rel", "") or k]))
 PY
 }
 mf_meta() { # $1=文件名 $2=字段
@@ -110,21 +114,23 @@ if p.exists():
 print("true" if out is True else ("false" if out is False else out))
 PY
 }
-mf_put() { # $1=名 $2=服务名 $3=编码 $4=字节 $5=尾换行true/false
-  python3 - "$MANIFEST" "$1" "$2" "$3" "$4" "$5" <<'PY'
+mf_put() { # $1=名 $2=服务名 $3=编码 $4=字节 $5=尾换行true/false $6=卷内相对路径
+  python3 - "$MANIFEST" "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import json, sys, pathlib, datetime
-mf, name, svc, enc, size, hadnl = sys.argv[1:7]
+mf, name, svc, enc, size, hadnl, rel = sys.argv[1:8]
 p = pathlib.Path(mf); p.parent.mkdir(parents=True, exist_ok=True)
 try:
     d = json.loads(p.read_text()) if p.exists() else {}
 except Exception:
     d = {}
 d.setdefault("items", {})[name] = {
-    "service": svc, "encoding": enc, "bytes": int(size),
+    "service": svc, "rel": rel, "encoding": enc, "bytes": int(size),
     "had_trailing_nl": hadnl == "true",
     "updated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
 }
-d["note"] = "keys/ ⇄ macOS 钥匙串 双向同步清单（先生 2026-09-27 令，双存铁律）。本文件不含值，也不含值的摘要。"
+d["note"] = ("双存清单（先生 2026-09-27 令）：/Volumes/keys 卷内文件 ⇄ macOS 钥匙串。"
+             "本文件不含值，也不含值的摘要。明文只许存放在已挂载的 /Volumes/keys 卷内。")
+d["volume"] = "/Volumes/keys"
 p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
 PY
 }
@@ -147,6 +153,17 @@ for k in gone:
 p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
 print("、".join(gone) if gone else "")
 PYY
+}
+
+# ---- 路径：文件绝对路径 ⇄ 卷内相对路径 ----
+rel_of() { # $1=文件绝对路径 -> 相对 KEYS_DIR 的路径（不在卷内则退回 basename）
+  case "$1" in
+    "$KEYS_DIR"/*) printf '%s' "${1#"$KEYS_DIR"/}" ;;
+    *)             printf '%s' "$(basename "$1")" ;;
+  esac
+}
+mf_rel() { # $1=文件名 -> 登记的相对路径（无则退回名字）
+  local r; r="$(mf_meta "$1" rel)"; [ -n "$r" ] || r="$1"; printf '%s' "$r"
 }
 
 # ---- 文件内容 ⇄ 钥匙串存值 的统一换算（put 与 check 必须用同一套） ----
@@ -176,127 +193,133 @@ plain_of_value() { # $1=值 $2=encoding
 }
 
 # ---- 核心：一个文件 → 钥匙串 ----
-put_file() { # $1=文件路径  -> 打印 "<状态> <文件名> <服务名>"
-  local f="$1" name svc val enc had_nl last b64 cur line form
+put_file() { # $1=文件路径  -> 打印 "<状态> <相对路径> <服务名>"
+  local f="$1" name rel svc val enc had_nl last b64 cur line form
   [ -f "$f" ] || die "不是文件：$f"
   name="$(basename "$f")"
+  rel="$(rel_of "$f")"
   [ "${name#.}" = "$name" ] || return 0        # 跳过清单等隐藏文件
   svc="$(mf_service "$name")"
   # 值：命令替换会去掉全部尾换行；先探测原本是否有尾换行
   last="$(tail -c 1 "$f" 2>/dev/null || true)"
   if [ -z "$last" ]; then had_nl=true; else had_nl=false; fi
   val="$(content_of "$f")"
-  [ -n "$val" ] || { printf '跳过(空) %s %s\n' "$name" "$svc"; return 0; }
+  [ -n "$val" ] || { printf '跳过(空) %s %s\n' "$rel" "$svc"; return 0; }
   # 存值形式：多行 / 含 " 或 \ / 非 ASCII ⇒ base64（详见 stored_form 与 kc_write 注释）
   form="$(stored_form "$f")"
   enc="${form%%$'\t'*}"; b64="${form#*$'\t'}"
   if has_item "$svc"; then
     cur="$(get_val "$svc")"
     if [ "$cur" = "$b64" ]; then
-      mf_put "$name" "$svc" "$enc" "$(wc -c <"$f" | tr -d ' ')" "$had_nl"
-      printf '一致 %s %s\n' "$name" "$svc"; return 0
+      mf_put "$name" "$svc" "$enc" "$(wc -c <"$f" | tr -d ' ')" "$had_nl" "$rel"
+      printf '一致 %s %s\n' "$rel" "$svc"; return 0
     fi
     line="更新"
   else
     line="新增"
   fi
-  kc_write "$svc" "$b64" || { printf '失败(写入报错) %s %s\n' "$name" "$svc"; return 1; }
+  kc_write "$svc" "$b64" || { printf '失败(写入报错) %s %s\n' "$rel" "$svc"; return 1; }
   cur="$(get_val "$svc")"          # 写后校验：截断/编码错误必须当场暴露，不许静默
   [ "$cur" = "$b64" ] || { printf '失败(写后不一致，可能被截断) %s %s（应 %s 字节，实 %s 字节）\n' \
-    "$name" "$svc" "${#b64}" "${#cur}"; return 1; }
-  mf_put "$name" "$svc" "$enc" "$(wc -c <"$f" | tr -d ' ')" "$had_nl"
-  printf '%s %s %s（%s）\n' "$line" "$name" "$svc" "$enc"
+    "$rel" "$svc" "${#b64}" "${#cur}"; return 1; }
+  mf_put "$name" "$svc" "$enc" "$(wc -c <"$f" | tr -d ' ')" "$had_nl" "$rel"
+  printf '%s %s %s（%s）\n' "$line" "$rel" "$svc" "$enc"
 }
 
-keychain_has_file() { # $1=文件名 -> 单向核对打印
-  local name="$1" svc enc val got
+keychain_has_file() { # $1=文件名 $2=相对路径 -> 单向核对打印
+  local name="$1" rel="$2" svc enc val got
   svc="$(mf_service "$name")"
-  enc="$(mf_meta "$name" encoding)"; [ -n "$enc" ] || enc="$(encoding_for_file "$KEYS_DIR/$name")"
-  val="$(expected_for_file "$KEYS_DIR/$name")"
-  if ! has_item "$svc"; then printf '✗缺钥匙串 %s（服务名 %s）\n' "$name" "$svc"; return 1; fi
+  enc="$(mf_meta "$name" encoding)"; [ -n "$enc" ] || enc="$(encoding_for_file "$KEYS_DIR/$rel")"
+  val="$(expected_for_file "$KEYS_DIR/$rel")"
+  if ! has_item "$svc"; then printf '✗缺钥匙串 %s（服务名 %s）\n' "$rel" "$svc"; return 1; fi
   got="$(get_val "$svc")"
-  if [ "$got" = "$val" ]; then printf '✓ %s（服务名 %s，%s）\n' "$name" "$svc" "$enc"; return 0; fi
-  printf '≠内容不同 %s（服务名 %s，%s）\n' "$name" "$svc" "$enc"; return 1
+  if [ "$got" = "$val" ]; then printf '✓ %s（服务名 %s，%s）\n' "$rel" "$svc" "$enc"; return 0; fi
+  printf '≠内容不同 %s（服务名 %s，%s）\n' "$rel" "$svc" "$enc"; return 1
 }
 
 cmd_sync() {
-  [ -d "$KEYS_DIR" ] || die "目录不存在：$KEYS_DIR"
-  local f n=0 bad=0
-  printf 'keys/ → 钥匙串：%s\n' "$KEYS_DIR"
-  for f in "$KEYS_DIR"/*; do
-    [ -f "$f" ] || continue
-    case "$(basename "$f")" in .*) continue ;; esac
-    n=$((n + 1))
-    put_file "$f" || bad=$((bad + 1))
-  done
-  printf '处理 %d 个文件，失败 %d 个\n' "$n" "$bad"
-  return "$bad"
-}
-
-cmd_check() {
-  [ -d "$KEYS_DIR" ] || die "目录不存在：$KEYS_DIR"
-  local f name bad=0
-  printf '== keys/ 侧核对 ==\n'
-  for f in "$KEYS_DIR"/*; do
-    [ -f "$f" ] || continue
-    name="$(basename "$f")"
-    case "$name" in .*) continue ;; esac
-    keychain_has_file "$name" || bad=$((bad + 1))
-  done
-  printf '== 清单里但 keys/ 无文件（应 export 回来）==\n'
-  while IFS="$(printf '\t')" read -r name svc enc size hadnl; do
+  [ -d "$KEYS_DIR" ] || die "目录不存在（卷未挂载？）：$KEYS_DIR"
+  local name svc enc size hadnl rel n=0 bad=0 miss=0
+  printf '卷内文件 → 钥匙串：%s（按清单）\n' "$KEYS_DIR"
+  while IFS="$(printf '\t')" read -r name svc enc size hadnl rel; do
     [ -n "$name" ] || continue
-    if [ ! -f "$KEYS_DIR/$name" ]; then
-      printf '⚠ 缺文件 %s（钥匙串服务名 %s）→ sync export %s %s\n' "$name" "$svc" "$svc" "$name"
+    if [ ! -f "$KEYS_DIR/$rel" ]; then
+      printf '⚠ 卷内缺文件 %s（服务名 %s）→ bash %s export %s\n' "$rel" "$svc" "$0" "$svc"
+      miss=$((miss + 1)); continue
     fi
+    n=$((n + 1))
+    put_file "$KEYS_DIR/$rel" || bad=$((bad + 1))
   done <<EOF
 $(mf_list)
 EOF
-  [ "$bad" -eq 0 ] && printf '核对结果：全部一致或已列出差异\n' || printf '核对结果：%d 项需要处理\n' "$bad"
+  printf '处理 %d 个文件，失败 %d 个，卷内缺文件 %d 个\n' "$n" "$bad" "$miss"
+  [ "$bad" -eq 0 ] || return 1
   return 0
 }
 
-cmd_export() { # $1=服务名 $2=文件名
-  [ $# -ge 2 ] || die "export 需要：服务名 文件名"
-  local svc="$1" name="$2" val hadnl enc
+cmd_check() {
+  [ -d "$KEYS_DIR" ] || die "目录不存在（卷未挂载？）：$KEYS_DIR"
+  local name svc enc size hadnl rel bad=0
+  printf '== 卷内文件 ⇄ 钥匙串 逐项核对 ==\n'
+  while IFS="$(printf '\t')" read -r name svc enc size hadnl rel; do
+    [ -n "$name" ] || continue
+    if [ ! -f "$KEYS_DIR/$rel" ]; then
+      printf '⚠ 缺文件 %s（服务名 %s）→ export %s\n' "$rel" "$svc" "$svc"
+      bad=$((bad + 1)); continue
+    fi
+    keychain_has_file "$name" "$rel" || bad=$((bad + 1))
+  done <<EOF
+$(mf_list)
+EOF
+  [ "$bad" -eq 0 ] && printf '核对结果：%s 项全部一致\n' "$(mf_list | grep -c .)" || printf '核对结果：%d 项需要处理\n' "$bad"
+  return 0
+}
+
+cmd_export() { # $1=服务名 $2=相对路径（已登记条目以登记路径为准）
+  [ $# -ge 2 ] || die "export 需要：服务名 相对路径"
+  local svc="$1" target="$2" val hadnl enc rel
   has_item "$svc" || die "钥匙串里没有服务名 $svc"
+  # 已登记条目：若给出的文件名与登记路径同名，说明是「就地恢复」→ 用登记路径（自动落回原主题目录）
+  rel="$(mf_meta_by_service "$svc" rel)"
+  if [ -z "$rel" ] || [ "$(basename "$rel")" != "$(basename "$target")" ]; then rel="$target"; fi
   val="$(get_val "$svc")" || die "取值失败"
   [ -n "$val" ] || die "取到的值为空"
   hadnl="$(mf_meta_by_service "$svc" had_trailing_nl)"
   enc="$(mf_meta_by_service "$svc" encoding)"; [ -n "$enc" ] || enc=literal
   val="$(plain_of_value "$val" "$enc")"
   [ -n "$val" ] || die "解码失败（encoding=$enc）"
-  mkdir -p "$KEYS_DIR"
-  printf '%s' "$val" >"$KEYS_DIR/$name"
-  [ "$hadnl" = true ] && printf '\n' >>"$KEYS_DIR/$name"
-  chmod 600 "$KEYS_DIR/$name"
-  mf_put "$name" "$svc" "$enc" "$(wc -c <"$KEYS_DIR/$name" | tr -d ' ')" "${hadnl:-false}"
-  printf '已导出钥匙串 %s → %s（600，%s 字节，编码 %s）\n' "$svc" "$KEYS_DIR/$name" "$(wc -c <"$KEYS_DIR/$name" | tr -d ' ')" "$enc"
+  mkdir -p "$KEYS_DIR/$(dirname "$rel")"
+  printf '%s' "$val" >"$KEYS_DIR/$rel"
+  [ "$hadnl" = true ] && printf '\n' >>"$KEYS_DIR/$rel"
+  chmod 600 "$KEYS_DIR/$rel"
+  mf_put "$(basename "$rel")" "$svc" "$enc" "$(wc -c <"$KEYS_DIR/$rel" | tr -d ' ')" "${hadnl:-false}" "$rel"
+  printf '已导出钥匙串 %s → %s（600，%s 字节，编码 %s）\n' "$svc" "$KEYS_DIR/$rel" "$(wc -c <"$KEYS_DIR/$rel" | tr -d ' ')" "$enc"
 }
 
 cmd_del() { # $1=服务名 [--keep-file]
   [ $# -ge 1 ] || die "del 需要服务名（如 keys/xxx.txt）"
   local svc="$1"; shift
   local keep=0; [ "${1:-}" = "--keep-file" ] && keep=1
-  local name; name="$(mf_meta_by_service "$svc" name)"
+  local name rel; name="$(mf_meta_by_service "$svc" name)"
+  rel="$(mf_meta_by_service "$svc" rel)"; [ -n "$rel" ] || rel="$name"
   /usr/bin/security delete-generic-password -s "$svc" >/dev/null 2>&1 || true
   local removed; removed="$(mf_del_by_service "$svc")"
   local tail=""
-  if [ "$keep" != 1 ] && [ -n "$name" ]; then rm -f "$KEYS_DIR/$name"; tail="；文件 $name"; fi
+  if [ "$keep" != 1 ] && [ -n "$rel" ]; then rm -f "$KEYS_DIR/$rel"; tail="；卷内文件 $rel"; fi
   printf '已删除：钥匙串条目 %s；清单条目 %s%s\n' "$svc" "${removed:-（无）}" "$tail"
 }
 
 cmd_ls() {
   printf '清单：%s\n' "$MANIFEST"
-  printf '%-34s %-28s %-8s %6s %s\n' 名字 服务名 编码 字节 尾换行
-  mf_list | while IFS="$(printf '\t')" read -r name svc enc size hadnl; do
+  printf '%-34s %-32s %-38s %-8s %6s %s\n' 名字 卷内相对路径 服务名 编码 字节 尾换行
+  mf_list | while IFS="$(printf '\t')" read -r name svc enc size hadnl rel; do
     [ -n "$name" ] || continue
-    printf '%-34s %-28s %-8s %6s %s\n' "$name" "$svc" "$enc" "$size" "$hadnl"
+    printf '%-34s %-32s %-38s %-8s %6s %s\n' "$name" "$rel" "$svc" "$enc" "$size" "$hadnl"
   done
 }
 
 cmd_selftest() {
-  local td fail=0
+  local td fail=0 f
   td="$(mktemp -d)"; export CRED_KEYS_DIR="$td" CRED_KEYS_MANIFEST="$td/.keychain-sync.json"
   resolve_paths
   printf 'ONELINE-SELFTEST-abc123\n' >"$td/one.txt"
@@ -304,8 +327,10 @@ cmd_selftest() {
   python3 -c "import sys;open(sys.argv[1],'w').write('L'*300)" "$td/long.txt"
   printf '混合 "引号" \\反斜杠\\ 与中文\n第二行\n' >"$td/混合.txt"
   chmod 600 "$td"/*.txt
-  printf '1) sync（多行/超长/中文 混合）… '; ( cmd_sync >/dev/null 2>&1 ) && echo OK || { echo FAIL; fail=1; }
-  printf '2) check 全绿… '; cmd_check | grep -q '✗\|≠' && { echo FAIL; fail=1; } || echo OK
+  printf '1) put（多行/超长/中文 混合）… '
+  for f in "$td"/one.txt "$td"/multi.txt "$td"/long.txt "$td/混合.txt"; do put_file "$f" >/dev/null || fail=1; done
+  [ "$fail" -eq 0 ] && echo OK || echo FAIL
+  printf '2) check 全绿… '; cmd_check | grep -q '✗\|≠\|⚠' && { echo FAIL; fail=1; } || echo OK
   printf '3) 服务名 keys/one.txt 已写入… '; has_item "keys/one.txt" && echo OK || { echo FAIL; fail=1; }
   printf '4) 多行内容无损（base64 解码比对）… '
   if [ "$(get_val "keys/multi.txt" | base64 -d 2>/dev/null)" = "$(printf 'line1-AAA\nline2-BBB')" ]; then echo OK; else echo FAIL; fail=1; fi
@@ -314,7 +339,9 @@ cmd_selftest() {
   printf '6) 幂等（二次 sync 应为「一致」）… '; cmd_sync | grep -q '^一致 one.txt' && echo OK || { echo FAIL; fail=1; }
   printf '7) export 回写（含中文名/多行）… '
   cmd_export "keys/混合.txt" "roundtrip.txt" >/dev/null 2>&1 && cmp -s "$td/混合.txt" "$td/roundtrip.txt" && echo OK || { echo FAIL; fail=1; }
-  printf '8) 清理… '
+  printf '8) 清单登记了相对路径… '
+  if [ "$(mf_meta multi.txt rel)" = "multi.txt" ]; then echo OK; else echo FAIL; fail=1; fi
+  printf '9) 清理… '
   for s in keys/one.txt keys/multi.txt keys/long.txt "keys/混合.txt"; do "$SEC_BIN" delete-generic-password -a "$ACCT" -s "$s" >/dev/null 2>&1; done
   rm -rf "$td"; echo OK
   [ "$fail" -eq 0 ] && printf '自检全部通过\n' || printf '自检有失败项\n'
@@ -330,6 +357,6 @@ case "${1:-sync}" in
   ls)       cmd_ls ;;
   selftest) cmd_selftest ;;
   -h|--help|help)
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "未知子命令：$1" ;;
 esac

@@ -14,21 +14,22 @@
 #   passwd <用户名> [--force-change]          改口令（会话世代 +1 ⇒ 该账户已发出的 cookie 立即失效）
 #   list                                     列出账户（用户名/角色/状态/创建日，不含任何口令信息）
 #   disable <用户名> | enable <用户名>        停用/启用（停用同时踢掉既有会话）
-#   rm <用户名> [-f]                         删除账户（同时清理 ①keys/ 文件 ②钥匙串条目 ③双存清单条目）
+#   rm <用户名> [-f]                         删除账户（同时清理 ①卷内文件 ②钥匙串条目 ③双存清单条目）
 #   selftest                                 自检（PBKDF2 记录往返 + 编码口径）
 #
 # 口令只去两处：
 #   ① Worker KV：PBKDF2-SHA256(iter=100000, salt=16B, 32B 输出) 的 salt/hash（b64url），**不存明文**；
 #   ② 先生「双存」铁律：明文进
 #         · macOS 钥匙串（服务名 keys/web-accounts-<用户名>）
-#         · ~/doc/personal_files/keys/web-accounts-<用户名>.txt（600）
+#         · /Volumes/keys/ecas/web-accounts-<用户名>.txt（600，加密卷内）
+#       ⚠️ 明文只许放在**已挂载的 keys 卷**（/Volumes/keys）内；卷外一律禁止（先生 2026-09-27 令）
 # 本脚本任何输出都不含口令值；口令不进 argv（经环境变量交给 python3）。
 # 依赖：python3、npx wrangler。wrangler 需 npm_config_cache 指向可写目录（本机 ~/.npm 属主是 root）。
 set -u
 
 WORKER_DIR="${GATEWAY_WORKER_DIR:-$HOME/.files/dsh/ecas-gateway}"
 SYNC_SH="${GATEWAY_SYNC_SH:-$HOME/.files/dsh/bin/cred-keys-sync.sh}"
-KEYS_DIR="${CRED_KEYS_DIR:-$HOME/doc/personal_files/keys}"
+KEYS_DIR="${CRED_KEYS_DIR:-/Volumes/keys/ecas}"   # 明文只许在卷内
 BINDING="${GATEWAY_KV_BINDING:-ACCOUNTS}"
 ITER=100000
 MIN_PW=8
@@ -109,15 +110,16 @@ d = json.loads(os.environ["GATEWAY_JSON"]); d.update(json.loads(os.environ["GATE
 print(json.dumps(d, ensure_ascii=False))'
 }
 
-# 双存明文口令：keys/ 文件（600）+ 钥匙串（经 cred-keys-sync.sh put）
+# 双存明文口令：卷内 ecas/ 文件（600）+ 钥匙串（经 cred-keys-sync.sh put）
 store_plain() {  # $1=用户名（$PW 为口令）
+  [ -d "$KEYS_DIR" ] || die "明文卷未挂载：$KEYS_DIR（keys 卷 = /Volumes/keys，挂载后再试）"
   local f="$KEYS_DIR/web-accounts-$1.txt"
   printf '%s' "$PW" > "$f"
   chmod 600 "$f"
   bash "$SYNC_SH" put "$f" >/dev/null || die "写钥匙串失败：$f"
   printf '已双存：%s（600）+ 钥匙串服务名 keys/web-accounts-%s.txt\n' "$f" "$1"
 }
-purge_plain() {  # $1=用户名：删 keys/ 文件 + 钥匙串条目 + 双存清单条目
+purge_plain() {  # $1=用户名：删卷内文件 + 钥匙串条目 + 双存清单条目
   local svc="keys/web-accounts-$1.txt"
   if [ -x "$SYNC_SH" ]; then bash "$SYNC_SH" del "$svc" >/dev/null 2>&1 || true; fi
   rm -f "$KEYS_DIR/web-accounts-$1.txt"
