@@ -168,23 +168,33 @@ PY
     ;;
 esac
 
-level="${1:-info}"; title="${2:-Darth Vader}"; msg="${3:-}"
-shift 3 2>/dev/null || shift $#
+# 两遍解析：先把选项对摘出来，剩下的位置参数依次是 level / title / msg。
+# 理由（2026-09-27 踩坑）：只写 `notify.sh info "标题" --component X`（省略消息体）时，
+# 旧的 `shift 3` 会把 `--component` 当作消息吞掉 ⇒ 所有选项静默失效（事件流 component 恒为 dsh、persona 也走默认）。
+_np=(); _no=()
+while [ $# -gt 0 ]; do case "$1" in
+  --component|--persona|--points|--cause|--advice|--detail|--steps|--timeout)
+               if [ $# -ge 2 ]; then _no+=("$1" "$2"); shift 2; else _no+=("$1" ""); shift; fi;;
+  --sticky|--no-sound) _no+=("$1"); shift;;
+  *)           _np+=("$1"); shift;;
+esac; done
+level="${_np[0]:-info}"; title="${_np[1]:-Darth Vader}"; msg="${_np[2]:-}"
 component="dsh"; sticky=0; timeout="$DIALOG_SECS"
 persona=""; points=""; cause=""; advice=""; detail=""; steps=""
-while [ $# -gt 0 ]; do case "$1" in
-  --component) component="${2:-dsh}"; shift 2;;
-  --persona)   persona="${2:-}"; shift 2;;
-  --points)    points="${2:-}"; shift 2;;
-  --cause)     cause="${2:-}"; shift 2;;
-  --advice)    advice="${2:-}"; shift 2;;
-  --detail)    detail="${2:-}"; shift 2;;
-  --steps)     steps="${2:-}"; shift 2;;
-  --sticky)    sticky=1; shift;;
-  --no-sound)  export NOTIFY_NO_SOUND=1; shift;;
-  --timeout)   timeout="${2:-$DIALOG_SECS}"; shift 2;;
-  *)           shift;;
+_i=0; while [ "$_i" -lt "${#_no[@]}" ]; do case "${_no[$_i]}" in
+  --component) component="${_no[$((_i+1))]:-dsh}"; _i=$((_i+2));;
+  --persona)   persona="${_no[$((_i+1))]:-}";   _i=$((_i+2));;
+  --points)    points="${_no[$((_i+1))]:-}";    _i=$((_i+2));;
+  --cause)     cause="${_no[$((_i+1))]:-}";     _i=$((_i+2));;
+  --advice)    advice="${_no[$((_i+1))]:-}";    _i=$((_i+2));;
+  --detail)    detail="${_no[$((_i+1))]:-}";    _i=$((_i+2));;
+  --steps)     steps="${_no[$((_i+1))]:-}";     _i=$((_i+2));;
+  --sticky)    sticky=1; _i=$((_i+1));;
+  --no-sound)  export NOTIFY_NO_SOUND=1; _i=$((_i+1));;
+  --timeout)   timeout="${_no[$((_i+1))]:-$DIALOG_SECS}"; _i=$((_i+2));;
+  *)           _i=$((_i+1));;
 esac; done
+unset _np _no _i
 case "$level" in info|progress|warn|alert|critical) ;; *) level=info;; esac
 case "$persona" in anna|kagemusha|finance) ;; *) persona="$(pick_persona "$level" "$component" "$title")";; esac
 
