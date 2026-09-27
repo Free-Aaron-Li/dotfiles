@@ -208,9 +208,23 @@ laptop_clock_watchdog(){
   fi
 }
 pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 daemon 连接池陈旧（空错误
-  local log="$PROF/coding-agent.log" ts last now_ts last_kick     #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
+  local log="$PROF/coding-agent.log" ts last now_ts last_kick ctx cas  #   "Ollama connection error after 2 attempts:"）→ 会掉到其他本地成员；
   ts=$(tail -n 400 "$log" 2>/dev/null | grep "Ollama connection error" | tail -1 | awk '{print $1" "$2}')   # 清一次池就能恢复。
   [ -n "$ts" ] || return 0
+  # ★ 2026-09-27 修复（400 事故）：主成员 HTTP 错误（如本地 12288 上下文超限 400）会级联出
+  #   「兜底成员连接失败」，那不是连接池陈旧；每 5 分钟清池既治不了 400 还打断在跑任务。
+  #   ⇒ 仅当该 connection error 的紧邻上文（前 5 行）**没有** LLM member failed / Ollama HTTP error 时才清池。
+  ctx=$(tail -n 400 "$log" 2>/dev/null | grep -n "Ollama connection error" | tail -1 | cut -d: -f1)
+  if [ -n "$ctx" ] && [ "$ctx" -gt 1 ]; then
+     cas=$(tail -n 400 "$log" 2>/dev/null | sed -n "$(( ctx > 6 ? ctx - 5 : 1 )),$(( ctx - 1 ))p" | grep -cE "LLM member [0-9]+ .*failed|Ollama HTTP error")
+     if [ "${cas:-0}" -gt 0 ]; then
+        [ "$ts" = "$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)" ] || {
+           echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"
+           log "连接错误（$ts）是 HTTP 错误的级联 ⇒ 不清池（避免打断在跑任务）"
+        }
+        return 0
+     fi
+  fi
   last=$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)
   [ "$ts" = "$last" ] && return 0
   nc -z -w 3 127.0.0.1 9077 2>/dev/null || return 0

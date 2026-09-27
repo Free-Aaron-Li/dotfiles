@@ -14,7 +14,7 @@
 #   2026-09-26 先生令「一起改」（修 finance 云端回落误报）：
 #      a 探针改三次方：6s × 3（间隔 2s），全败才判不可达；且需连续 2 个周期才升级为点名
 #      b 文案以事实为准：只有 daemon 真出现 provider=deepseek 调用才说「回落云端」(finance)；
-#        否则只报「本地抖动 → 本机 Mac 兜底（非云端）」(kagemusha)
+#        否则只报「本地抖动 → 本机重试、无兜底成员（非云端）」(kagemusha)
 #      c 探针确认失败即自动清 daemon 连接池（rate-limit 10 分钟）
 # 机制：launchd com.user.hindsight-cloud-notice 每 60 秒跑一次
 #   ~/.dsh/hindsight-cloud-notice.flag       始终写当前状态（会话每轮读取后如实报出）
@@ -74,7 +74,7 @@ else
   if [ "$STREAK" -ge "$EP_CONFIRM" ]; then
     FAIL_CONFIRMED=1; NOTE=1
     echo "本地算力：❌ 未运行（连续 ${STREAK} 个周期探针失败 ≥ ${EP_CONFIRM}；游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）" >> "$TMP"
-    echo "🚨 本地不可用 → daemon 正在本机重试；降级优先走本机 Mac 兜底（非云端）。只有 daemon 真出现 deepseek 调用才算云端（见下方云端账目）" >> "$TMP"
+    echo "🚨 本地不可用 → daemon 正在本机重试；当前无兜底成员（Mac ollama 已按令停用、LLM_1 已删除，2026-09-27）⇒ 重试 3 次后任务转 failed（非云端）。只有 daemon 真出现 deepseek 调用才算云端（见下方云端账目）" >> "$TMP"
   else
     echo "本地算力：🟡 探针失败第 ${STREAK}/${EP_CONFIRM} 周期（疑似瞬时抖动，未确认不可用；游戏本 $EP；近10分钟同类失败约 ${N} 次）" >> "$TMP"
   fi
@@ -245,7 +245,7 @@ if [ "$FBNEW" = "1" ] && [ "$PLANNED_WINDOW" = "0" ]; then
   if [ "$CF_UNP" = "1" ]; then
     "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端回落（已核实云端调用）" "游戏本不可达 → daemon 已真产生云端（DeepSeek）调用（非计划，计入 ¥5 硬帽）" --component cloud-notice --persona finance --points "游戏本 ollama 连续 ${EP_CONFIRM} 周期不可达；daemon 已出现 provider=deepseek 新调用；计入 ¥5 硬帽" --cause "远端 $EP 连续 ${EP_CONFIRM} 周期无响应，且 daemon llm-requests 出现 provider=deepseek 新调用" --advice "尽快让游戏本恢复本地算力；回落期间每 60s 点名一次" >/dev/null 2>&1
   else
-    "$HOME/.files/dsh/bin/lib/notify.sh" alert "本地算力抖动（非云端）" "游戏本算力不可达 → daemon 正在本机重试（Mac qwen3-4b-16k 兜底，非云端）" --component cloud-notice --persona kagemusha --points "游戏本 ollama 连续 ${EP_CONFIRM} 周期探针失败；未发现任何云端调用；记忆处理走本机兜底" --cause "远端 $EP 连续 ${EP_CONFIRM} 周期无响应（多为本地 ollama 掐空闲连接/连接池陈旧）" --advice "已自动请求清池；若持续不可用再查游戏本 ollama 与显存守护" >/dev/null 2>&1
+    "$HOME/.files/dsh/bin/lib/notify.sh" alert "本地算力抖动（非云端）" "游戏本算力不可达 → daemon 在本机重试；无兜底成员（Mac ollama 已停用、LLM_1 已删除）⇒ 重试 3 次后任务转 failed（非云端）" --component cloud-notice --persona kagemusha --points "游戏本 ollama 连续 ${EP_CONFIRM} 周期探针失败；未发现任何云端调用；无兜底成员可降级" --cause "远端 $EP 连续 ${EP_CONFIRM} 周期无响应（多为本地 ollama 掐空闲连接/连接池陈旧）" --advice "已自动请求清池；若持续不可用再查游戏本 ollama 与显存守护（或按需恢复兜底成员）" >/dev/null 2>&1
   fi
 fi
 
