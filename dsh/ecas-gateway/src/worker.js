@@ -392,10 +392,17 @@ export default {
       return new Response(FAVICON, { status: 200, headers: secHeaders({ 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' }) });
     }
 
-    // 表单 POST 的 CSRF 兜底：同源校验（浏览器发起的表单 POST 必带 Origin）
+    // 表单 POST 的 CSRF 兜底：Origin 同源 + Sec-Fetch-Site 非跨站
+    // ⚠️ 沙箱化/不透明来源（<iframe sandbox>、扩展、隐私模式等）会把 Origin 发成字符串 "null"，
+    //    那不是「跨站」而是「来源不明」——不能一律 403（2026-09-27 先生登录时踩到）。
+    //    真正的跨站防御由下面 Sec-Fetch-Site 兜住；会话 cookie 另有 SameSite=Lax + Secure。
     if (method === 'POST' && LOCAL_POST.has(path)) {
       const o = request.headers.get('origin');
-      if (o && o !== url.origin) return json(403, { error: 'bad origin' });
+      const sfs = request.headers.get('sec-fetch-site');
+      if (o && o !== 'null' && o !== url.origin) {
+        return json(403, { error: 'bad origin', detail: { got: o, want: url.origin } });
+      }
+      if (sfs === 'cross-site') return json(403, { error: 'cross-site request blocked' });
     }
 
     /* ---------- 公开：登录 ---------- */
