@@ -160,6 +160,30 @@ print((date.fromisoformat(d["next_due"])-date.today()).days)' "$ROT_STATE" 2>/de
     fi
 fi
 
+# 🔐🔑 密钥卷 → 钥匙串 镜像漂移检查（2026-09-27 加：先生「keys 下好多 api/token 没被存入钥匙串」）
+VOLSYNC="$HOME/.files/dsh/bin/cred-keys-volume-sync.sh"
+KVOL="/Volumes/keys"
+if [[ -d "$KVOL" && -x "$VOLSYNC" ]]; then
+    _KV_OUT=$(bash "$VOLSYNC" check 2>/dev/null); _KV_RC=$?
+    # ⚠️ 计数必须用「逐字面模式」：bash 3.2 的 grep 方括号表达式按**字节**匹配，
+    #    `[✗≠]` 会连 ✓ 一起命中（✗/≠/✓ 共享 E2、9C 字节）⇒ 曾把 19 项全绿的核对误报成 19 项异常。
+    _KV_BAD=$(printf '%s\n' "$_KV_OUT" | grep -c -e '^✗' -e '^≠' || true)
+    _KV_UNLISTED=$(cd "$KVOL" && find . -type f ! -path './.*' \
+        ! -path './finance/*' ! -path './proton/*' ! -path './backup/*' \
+        ! -name 'MANIFEST.sha256' ! -name 'README.md' ! -name '*.bak*' ! -name '.DS_Store' 2>/dev/null \
+        | sed 's|^\./||' | sort | comm -23 - <(bash "$VOLSYNC" paths | sort) | tr '\n' ' ')
+    [ "${_KV_RC:-0}" -ne 0 ] && [ "${_KV_BAD:-0}" -eq 0 ] && _KV_BAD=1
+    if [[ "${_KV_BAD:-0}" -gt 0 ]]; then
+        echo "- 🚨 钥匙串镜像不一致：${_KV_BAD} 项 → 跑 \`cred-keys-volume-sync.sh sync\`" >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "钥匙串镜像不一致（${_KV_BAD} 项）" "密钥卷里的凭据与钥匙串内容不同，或钥匙串缺条目" --component daily-routine --persona kagemusha --cause "密钥卷文件被修改/删除，或钥匙串条目被清理" --advice "跑 bash ~/.files/dsh/bin/cred-keys-volume-sync.sh check 看是哪几条，再 sync 补回" >/dev/null 2>&1 || true
+    elif [[ -n "${_KV_UNLISTED// /}" ]]; then
+        echo "- ⚠️ 密钥卷有未镜像文件：${_KV_UNLISTED}" >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "密钥卷有未镜像的凭据类文件" "${_KV_UNLISTED}" --component daily-routine --persona kagemusha --cause "新增文件没加进 keys-volume-keychain.list" --advice "加进清单后跑 cred-keys-volume-sync.sh sync" >/dev/null 2>&1 || true
+    else
+        echo "- ✅ 密钥卷 ⇄ 钥匙串：清单 $(grep -vc '^[[:space:]]*#' "$HOME/.files/dsh/keys-volume-keychain.list") 项全部一致，无未镜像文件" >> "$ROUTINE"
+    fi
+fi
+
 echo "" >> "$ROUTINE"
 echo "## 🤖 Hindsight 本地 AI 监测" >> "$ROUTINE"
 

@@ -37,6 +37,7 @@ target/
 
 # ---- 临时与备份 ----
 *.bak
+*.bak-*
 *.orig
 *.rej
 *.old

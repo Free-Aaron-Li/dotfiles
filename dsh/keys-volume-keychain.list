@@ -1,0 +1,49 @@
+# 密钥卷 /Volumes/keys ⇄ macOS 钥匙串 —— 纳入镜像的条目（相对路径，一行一个）
+# 规则：卷内 R → 文件级条目 keys/R（整块、编码后、逐字节可还原）
+#               + 字段级条目 keys/R#<字段名>（**统一键值对**：一个口令一条，值为明文）
+# 依据：~/.dsh/AGENTS.md §5「凭据与密钥铁律」+ 技能 secrets-keys-volume
+# 工具：~/.files/dsh/bin/cred-keys-volume-sync.sh（list | check | sync | get | restore）
+#       字段拆解：~/.files/dsh/bin/keys-volume-fields.py
+# 每行格式：<相对路径> [| policy=secrets|all|blob] [| key=<单值文件的字段名>]
+#   policy 缺省 secrets：只取「名字像秘密」的标量字段（password/secret/token/api_key/…）
+#          all        ：取全部标量字段（显式点名，布尔/数字仍跳过）
+#          blob       ：不拆字段（无明文口令 / 二进制 / 脚本历史），只留文件级条目
+#   key 只对「无键值结构的单值文件」生效：字段名取它，缺省 value
+# 收录标准：文件本体即凭据（口令/令牌/私钥/恢复码/含 API Key 的配置）
+# 不收录：历史备份（*.bak / *.bak-*）与 .DS_Store（先生 2026-09-27 令「bak 不需要」）
+# 不收录：README/MANIFEST/hash 清单（无值）、报表（非凭据）、
+#         proton/proton-recovery-phrase.pdf（486KB 二进制）、backup/dotfiles/*.bundle（1.5MB 归档）
+#         —— 原因见 ~/.files/dsh/docs/keys-volume-keychain-map.md
+
+# 加密库导出：db 是 14544 字符的加密正文、header 是解密参数，库口令不在文件里 ⇒ 不拆
+aegis/aegis-export-20260905-212005.json | policy=blob
+# 非标准 TOML（单行 Api=<值>）：字段名就是 Api
+amap/keys.toml | policy=all
+bugzilla/api_key.txt | key=api_key
+dsh/dida-mcp-token.json
+dsh/dsh-credentials.yaml
+dsh/dsh-settings.yaml
+dsh/easytier-mac-config.toml
+dsh/hindsight-coding-agent.env
+dsh/ollama-id_ed25519 | key=private_key
+# 只有设备令牌哈希 + 时间戳/UA 元数据，没有可用秘密 ⇒ 不拆
+dsh/remote-web-ui-devices.json | policy=blob
+dsh/shell-secrets.env
+# 旧 zshrc（含已过期的 MINERU 值，属脚本历史而非凭据表）⇒ 不拆
+dsh/zshrc-pre-keys-migration.bak | policy=blob
+easytier/easytier.toml
+ecas/mqtt.toml
+ecas/postgres.toml
+ecas/ubuntu-test.toml
+ecas/web.toml
+# 键名本身就是凭据名（含登录用户名）⇒ 全取
+ssh/ssh.toml | policy=all
+stripe/stripe_backup_code.txt | key=stripe_backup_code
+
+# --- 历史副本（已被当前版本取代，默认不镜像；需要时取消注释再跑 sync）---
+# ecas/mqtt.toml.bak
+# ecas/mqtt.toml.bak-20260926-150805
+# ecas/mqtt.toml.bak-20260926-173810
+# ecas/mqtt.toml.bak-20260926-173811
+# easytier/easytier.toml.bak
+# ecas/README.md.bak-20260926-173850            # 文档，非凭据

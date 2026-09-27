@@ -1,0 +1,550 @@
+{
+  "items": {
+    "aegis/aegis-export-20260905-212005.json": {
+      "bytes": 15618,
+      "chunk_size": 3600,
+      "encoding": "gzip64",
+      "fields": [],
+      "history": false,
+      "mtime": "2026-09-05 21:20",
+      "parse": "JSON",
+      "parts": 5,
+      "payload_bytes": 15528,
+      "policy": "blob",
+      "service": "keys/aegis/aegis-export-20260905-212005.json",
+      "skipped": [],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:14"
+    },
+    "amap/keys.toml": {
+      "bytes": 38,
+      "encoding": "literal",
+      "fields": [
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "Api",
+          "parts": 1,
+          "service_suffix": "Api"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-16 20:43",
+      "parse": "单行键值(key = value)",
+      "parts": 1,
+      "payload_bytes": 38,
+      "policy": "all",
+      "service": "keys/amap/keys.toml",
+      "skipped": [],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:14"
+    },
+    "bugzilla/api_key.txt": {
+      "bytes": 41,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 40,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "api_key",
+          "parts": 1,
+          "service_suffix": "api_key"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-01-20 08:58",
+      "parse": "单值(无键值结构)",
+      "parts": 1,
+      "payload_bytes": 56,
+      "policy": "secrets",
+      "service": "keys/bugzilla/api_key.txt",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/dida-mcp-token.json": {
+      "bytes": 178,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 36,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "access_token",
+          "parts": 1,
+          "service_suffix": "access_token"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-10 23:07",
+      "parse": "JSON",
+      "parts": 1,
+      "payload_bytes": 240,
+      "policy": "secrets",
+      "service": "keys/dsh/dida-mcp-token.json",
+      "skipped": [
+        {
+          "name": "token_type",
+          "reason": "疑似占位符"
+        }
+      ],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/dsh-credentials.yaml": {
+      "bytes": 331,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 43,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "secret",
+          "parts": 1,
+          "service_suffix": "secret"
+        },
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "DEEPSEEK_API_KEY",
+          "parts": 1,
+          "service_suffix": "DEEPSEEK_API_KEY"
+        },
+        {
+          "bytes": 58,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "DSH_WEIXIN_BOT_TOKEN_B744C185BF78F3C8EE533733",
+          "parts": 1,
+          "service_suffix": "DSH_WEIXIN_BOT_TOKEN_B744C185BF78F3C8EE533733"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-12 00:54",
+      "parse": "YAML(退化解析: 顶层 key: value)",
+      "parts": 1,
+      "payload_bytes": 444,
+      "policy": "secrets",
+      "service": "keys/dsh/dsh-credentials.yaml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/dsh-settings.yaml": {
+      "bytes": 942,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "credential",
+          "parts": 1,
+          "service_suffix": "credential"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-12 00:53",
+      "parse": "YAML(退化解析: 顶层 key: value)",
+      "parts": 1,
+      "payload_bytes": 1256,
+      "policy": "secrets",
+      "service": "keys/dsh/dsh-settings.yaml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/easytier-mac-config.toml": {
+      "bytes": 636,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 8,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "network_identity.network_secret",
+          "parts": 1,
+          "service_suffix": "network_identity.network_secret"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-10 23:07",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 848,
+      "policy": "secrets",
+      "service": "keys/dsh/easytier-mac-config.toml",
+      "skipped": [
+        {
+          "name": "flags.private_mode",
+          "reason": "非文本(bool)"
+        }
+      ],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/hindsight-coding-agent.env": {
+      "bytes": 33371,
+      "chunk_size": 3600,
+      "encoding": "gzip64",
+      "fields": [
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "HINDSIGHT_API_LLM_3_API_KEY",
+          "parts": 1,
+          "service_suffix": "HINDSIGHT_API_LLM_3_API_KEY"
+        },
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "HINDSIGHT_API_REFLECT_LLM_API_KEY",
+          "parts": 1,
+          "service_suffix": "HINDSIGHT_API_REFLECT_LLM_API_KEY"
+        },
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "HINDSIGHT_API_CONSOLIDATION_LLM_API_KEY",
+          "parts": 1,
+          "service_suffix": "HINDSIGHT_API_CONSOLIDATION_LLM_API_KEY"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-10 23:58",
+      "parse": "KEY=VALUE",
+      "parts": 5,
+      "payload_bytes": 17192,
+      "policy": "secrets",
+      "service": "keys/dsh/hindsight-coding-agent.env",
+      "skipped": [
+        {
+          "name": "HINDSIGHT_API_LLM_API_KEY",
+          "reason": "疑似占位符"
+        },
+        {
+          "name": "HINDSIGHT_API_LLM_1_API_KEY",
+          "reason": "疑似占位符"
+        },
+        {
+          "name": "HINDSIGHT_API_LLM_2_API_KEY",
+          "reason": "疑似占位符"
+        }
+      ],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/ollama-id_ed25519": {
+      "bytes": 387,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 386,
+          "chunk_size": 3600,
+          "encoding": "base64",
+          "name": "private_key",
+          "parts": 1,
+          "service_suffix": "private_key"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-10 23:07",
+      "parse": "单值(无键值结构)",
+      "parts": 1,
+      "payload_bytes": 516,
+      "policy": "secrets",
+      "service": "keys/dsh/ollama-id_ed25519",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/remote-web-ui-devices.json": {
+      "bytes": 708,
+      "encoding": "base64",
+      "fields": [],
+      "history": false,
+      "mtime": "2026-09-10 23:07",
+      "parse": "JSON",
+      "parts": 1,
+      "payload_bytes": 944,
+      "policy": "blob",
+      "service": "keys/dsh/remote-web-ui-devices.json",
+      "skipped": [],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/shell-secrets.env": {
+      "bytes": 285,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 51,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "MINERU_API_KEY",
+          "parts": 1,
+          "service_suffix": "MINERU_API_KEY"
+        },
+        {
+          "bytes": 35,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "HINDSIGHT_API_LLM_API_KEY",
+          "parts": 1,
+          "service_suffix": "HINDSIGHT_API_LLM_API_KEY"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-10 23:31",
+      "parse": "KEY=VALUE",
+      "parts": 1,
+      "payload_bytes": 380,
+      "policy": "secrets",
+      "service": "keys/dsh/shell-secrets.env",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "dsh/zshrc-pre-keys-migration.bak": {
+      "bytes": 15307,
+      "chunk_size": 3600,
+      "encoding": "gzip64",
+      "fields": [],
+      "history": true,
+      "mtime": "2026-09-08 22:31",
+      "parse": "KEY=VALUE",
+      "parts": 3,
+      "payload_bytes": 7592,
+      "policy": "blob",
+      "service": "keys/dsh/zshrc-pre-keys-migration.bak",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:02"
+    },
+    "easytier/easytier.toml": {
+      "bytes": 127,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 7,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "network_secret",
+          "parts": 1,
+          "service_suffix": "network_secret"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-26 18:53",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 172,
+      "policy": "secrets",
+      "service": "keys/easytier/easytier.toml",
+      "skipped": [],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:14"
+    },
+    "ecas/mqtt.toml": {
+      "bytes": 1843,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 17,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "password_back",
+          "parts": 1,
+          "service_suffix": "password_back"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "password",
+          "parts": 1,
+          "service_suffix": "password"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "monitor_password",
+          "parts": 1,
+          "service_suffix": "monitor_password"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "admin_password",
+          "parts": 1,
+          "service_suffix": "admin_password"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-26 17:38",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 2460,
+      "policy": "secrets",
+      "service": "keys/ecas/mqtt.toml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:14"
+    },
+    "ecas/postgres.toml": {
+      "bytes": 560,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 24,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "password",
+          "parts": 1,
+          "service_suffix": "password"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-25 23:55",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 748,
+      "policy": "secrets",
+      "service": "keys/ecas/postgres.toml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:15"
+    },
+    "ecas/ubuntu-test.toml": {
+      "bytes": 1160,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "pg_password",
+          "parts": 1,
+          "service_suffix": "pg_password"
+        },
+        {
+          "bytes": 43,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "auth_token",
+          "parts": 1,
+          "service_suffix": "auth_token"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-26 20:15",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 1548,
+      "policy": "secrets",
+      "service": "keys/ecas/ubuntu-test.toml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:15"
+    },
+    "ecas/web.toml": {
+      "bytes": 926,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 43,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "web.auth_token",
+          "parts": 1,
+          "service_suffix": "web.auth_token"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-26 18:52",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 1236,
+      "policy": "secrets",
+      "service": "keys/ecas/web.toml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:15"
+    },
+    "ssh/ssh.toml": {
+      "bytes": 185,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 8,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "Windows_test_",
+          "parts": 1,
+          "service_suffix": "Windows_test_"
+        },
+        {
+          "bytes": 8,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "ubuntu_Super_Server",
+          "parts": 1,
+          "service_suffix": "ubuntu_Super_Server"
+        },
+        {
+          "bytes": 6,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "ubuntu_Super_Server_user",
+          "parts": 1,
+          "service_suffix": "ubuntu_Super_Server_user"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-09-26 19:47",
+      "parse": "TOML",
+      "parts": 1,
+      "payload_bytes": 248,
+      "policy": "all",
+      "service": "keys/ssh/ssh.toml",
+      "skipped": [],
+      "trailing_newline": true,
+      "updated": "2026-09-27 11:15"
+    },
+    "stripe/stripe_backup_code.txt": {
+      "bytes": 219,
+      "encoding": "base64",
+      "fields": [
+        {
+          "bytes": 219,
+          "chunk_size": 3600,
+          "encoding": "base64",
+          "name": "stripe_backup_code",
+          "parts": 1,
+          "service_suffix": "stripe_backup_code"
+        }
+      ],
+      "history": false,
+      "mtime": "2026-07-08 21:47",
+      "parse": "单值(无键值结构)",
+      "parts": 1,
+      "payload_bytes": 292,
+      "policy": "secrets",
+      "service": "keys/stripe/stripe_backup_code.txt",
+      "skipped": [],
+      "trailing_newline": false,
+      "updated": "2026-09-27 11:15"
+    }
+  },
+  "note": "/Volumes/keys ⇄ macOS 钥匙串 镜像清单（先生 2026-09-27 令）。只记服务名/编码/字节/mtime，不记值、不记值的摘要。",
+  "service_prefix": "keys",
+  "volume": "/Volumes/keys"
+}
