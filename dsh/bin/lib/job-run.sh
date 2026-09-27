@@ -1,5 +1,5 @@
 #!/bin/bash
-# ~/.files/dsh/bin/lib/job-run.sh — launchd 作业统一外壳（黑武士 2026-09-26）
+# ~/.files/dsh/bin/lib/job-run.sh — launchd 作业统一外壳（Darth Vader 2026-09-26）
 # 用法：job-run.sh [--quiet] [--heartbeat SECS] <component> <cmd> [args...]
 #   --quiet      成功静默（只报失败）；适合 60s 级高频作业
 #   --heartbeat  子进程超过 SECS 未结束则每 SECS 秒发一次 progress（默认 60）

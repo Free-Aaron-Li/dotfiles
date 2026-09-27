@@ -1,12 +1,12 @@
 #!/bin/bash
 # ~/.files/dsh/bin/lib/build-notify-app.sh
-# 编译 / 安装「黑武士通知」宿主 App（先生 2026-09-26 令：通知要能点击看详情、按等级换人格）
-# 源：lib/KagemushaNotify.swift    产物：~/Applications/黑武士通知.app
+# 编译 / 安装「Kagemusha Notify」宿主 App（先生 2026-09-26 令：通知要能点击看详情、按等级换人格；2026-09-27 先生令：名称一律英文）
+# 源：lib/KagemushaNotify.swift    产物：~/Applications/Kagemusha Notify.app
 # 用法：bash ~/.files/dsh/bin/lib/build-notify-app.sh
 set -euo pipefail
 
 SRC="$HOME/.files/dsh/bin/lib/KagemushaNotify.swift"
-APP="$HOME/Applications/黑武士通知.app"
+APP="$HOME/Applications/Kagemusha Notify.app"
 BIN="$APP/Contents/MacOS/KagemushaNotify"
 
 [ -f "$SRC" ] || { echo "❌ 缺少源码 $SRC"; exit 1; }
@@ -20,8 +20,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>黑武士通知</string>
-  <key>CFBundleDisplayName</key><string>黑武士通知</string>
+  <key>CFBundleName</key><string>Kagemusha Notify</string>
+  <key>CFBundleDisplayName</key><string>Kagemusha Notify</string>
   <key>CFBundleExecutable</key><string>KagemushaNotify</string>
   <key>CFBundleIdentifier</key><string>com.lijc.kagemusha.notify</string>
   <key>CFBundlePackageType</key><string>APPL</string>

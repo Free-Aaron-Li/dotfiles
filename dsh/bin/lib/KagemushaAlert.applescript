@@ -1,10 +1,10 @@
--- 黑武士告警.app —— 事件流查看器 / 未确认告警面板（2026-09-26）
--- 源文件：~/.files/dsh/bin/lib/黑武士告警.applescript（用「脚本编辑器 Script Editor」直接打开即可修改）
+-- Kagemusha Alert.app —— 事件流查看器 / 未确认告警面板（2026-09-26）
+-- 源文件：~/.files/dsh/bin/lib/KagemushaAlert.applescript（用「脚本编辑器 Script Editor」直接打开即可修改）
 -- 依赖：~/.files/dsh/bin/lib/notify.sh ；事件流 ~/.dsh/logs/notify-events.jsonl
--- 重新编译：osacompile -o ~/Applications/黑武士告警.app ~/.files/dsh/bin/lib/黑武士告警.applescript
+-- 重新编译：osacompile -o ~/Applications/Kagemusha Alert.app ~/.files/dsh/bin/lib/KagemushaAlert.applescript
 
 property notifyLib : "/Users/lijc/.files/dsh/bin/lib/notify.sh"
-property notifyApp : "/Users/lijc/Applications/黑武士通知.app/Contents/MacOS/KagemushaNotify"
+property notifyApp : "/Users/lijc/Applications/Kagemusha Notify.app/Contents/MacOS/KagemushaNotify"
 property eventLog : "/Users/lijc/.dsh/logs/notify-events.jsonl"
 
 on run
@@ -12,7 +12,7 @@ on run
 	repeat
 		set msg to "最近事件：" & return & my recentEvents(5) & return & "未确认告警：" & return & my pendingText(4)
 		try
-			set r to display dialog msg buttons {"刷新", "确认全部", "打开事件流", "关闭"} default button btn with title "黑武士告警" with icon note giving up after 600
+			set r to display dialog msg buttons {"刷新", "确认全部", "打开事件流", "关闭"} default button btn with title "Kagemusha Alert" with icon note giving up after 600
 		on error number -128
 			exit repeat
 		end try

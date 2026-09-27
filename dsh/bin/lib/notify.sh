@@ -1,5 +1,5 @@
 #!/bin/bash
-# ~/.files/dsh/bin/lib/notify.sh — 黑武士统一通知库（2026-09-26 先生亲定 / 同日升级：人格化 + 可点详情）
+# ~/.files/dsh/bin/lib/notify.sh — Kagemusha 统一通知库（2026-09-26 先生亲定 / 同日升级：人格化 + 可点详情；2026-09-27 先生令：人格一律用英文名）
 #
 # 分级（先生裁定）：
 #   info / progress / warn → 只入事件流（不横幅、不出声）
@@ -8,7 +8,7 @@
 # 人格（先生 2026-09-26 令，按等级/主题择人回答，措辞与 emoji 随之变化）：
 #   anna       日常/进度/健康类（温柔 · 👩）
 #   kagemusha  安全/越界/失败类（冷酷 · 🥷）
-#   finance    花费/预算/云端账目类（账房·守拙 · 💰）
+#   finance    花费/预算/云端账目类（Scrooge · 守财账房 · 💰）
 # 点击横幅 → 详情窗口（具体信息 / 补充说明 / 关键点 / 错误原因 / 解决方案 / 工作流）：
 #   ⚠️ 必须用 LaunchServices（open -a）启动 App 才能拿到通知权限并把横幅归属到本 App；
 #   直接 exec 二进制会被判未授权 ⇒ 回落 osascript ⇒ 横幅归「脚本编辑器」、点了跳 Script Editor。
@@ -37,7 +37,7 @@ DIALOG_SECS="${NOTIFY_DIALOG_SECS:-900}"
 SND_ALERT="/System/Library/Sounds/Glass.aiff"
 SND_CRIT="/System/Library/Sounds/Basso.aiff"
 NOTIFY_PY=/usr/bin/python3
-NOTIFY_APP="${NOTIFY_APP:-$HOME/Applications/黑武士通知.app}"
+NOTIFY_APP="${NOTIFY_APP:-$HOME/Applications/Kagemusha Notify.app}"
 NOTIFY_APP_BIN="${NOTIFY_APP_BIN:-$NOTIFY_APP/Contents/MacOS/KagemushaNotify}"
 NOTIFY_APP_WAIT="${NOTIFY_APP_WAIT:-40}"   # 0.2s × N 等 App 回执（post 约 1–2s，auth 需更久）
 mkdir -p "$NOTIFY_LOGDIR" 2>/dev/null
@@ -49,7 +49,7 @@ is_night() {
   local h; h=$(date +%H); h="${h#0}"; [ -z "$h" ] && h=0
   [ "$h" -ge 23 ] || [ "$h" -lt 7 ]
 }
-# ---- 人格判定：显式 --persona 优先；钱相关→账房（守拙），告警以上→Darth Vader，其余→Anna ----
+# ---- 人格判定：显式 --persona 优先；钱相关→Scrooge，告警以上→Darth Vader，其余→Anna ----
 pick_persona() { # level component title
   case "$1 $2 $3" in
     *cost*|*token-cap*|*cloud*|*budget*|*spend*|*费用*|*花费*|*预算*|*云端*|*¥*) echo finance ;;
@@ -168,7 +168,7 @@ PY
     ;;
 esac
 
-level="${1:-info}"; title="${2:-黑武士}"; msg="${3:-}"
+level="${1:-info}"; title="${2:-Darth Vader}"; msg="${3:-}"
 shift 3 2>/dev/null || shift $#
 component="dsh"; sticky=0; timeout="$DIALOG_SECS"
 persona=""; points=""; cause=""; advice=""; detail=""; steps=""

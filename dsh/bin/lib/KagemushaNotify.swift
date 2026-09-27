@@ -1,5 +1,5 @@
-// KagemushaNotify.swift — 黑武士通知宿主（先生 2026-09-26 令）
-// 由 lib/build-notify-app.sh 编译安装为 ~/Applications/黑武士通知.app
+// KagemushaNotify.swift — Kagemusha Notify 宿主（先生 2026-09-26 令；2026-09-27 人格用英文名）
+// 由 lib/build-notify-app.sh 编译安装为 ~/Applications/Kagemusha Notify.app
 //
 // 为什么需要它：用 osascript 发通知时，系统把横幅归属到「脚本编辑器」，
 // 点一下就会跳到 Script Editor —— 先生要的是「点击 → 看到详细信息」。
@@ -15,7 +15,7 @@
 //   status [--out 文件]                                                        只读当前授权状态（不弹框），退出码 0
 //
 // ⚠️ 通知权限与「归属」关键（2026-09-27 排查结论）：必须以 LaunchServices 方式
-//   （`open -n -a 黑武士通知.app --args post …`）启动，直接 exec 二进制时
+//   （`open -n -a "Kagemusha Notify.app" --args post …`）启动，直接 exec 二进制时
 //   UNUserNotificationCenter 会判定未授权（granted=false）⇒ notify.sh 回落到
 //   osascript，横幅就归到「脚本编辑器」、点一下跳 Script Editor。
 //   所有模式的执行结果都会追加到 ~/.dsh/logs/notify-app-post.log，便于判定。
@@ -82,7 +82,7 @@ func authStatusString(_ timeout: Double = 3.0) -> String {
 }
 
 let EMOJI: [String: String] = ["anna": "👩", "kagemusha": "🥷", "finance": "💰"]
-let WHO: [String: String] = ["anna": "Anna", "kagemusha": "Darth Vader", "finance": "守拙（账房 · 预算拦截）"]
+let WHO: [String: String] = ["anna": "Anna", "kagemusha": "Darth Vader", "finance": "Scrooge"]
 let LEVEL: [String: String] = ["info": "🌿 信息", "progress": "⏳ 进度",
                                "warn": "⚠️ 警告", "alert": "🔔 告警", "critical": "🚨 严重"]
 
@@ -226,7 +226,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             }
             guard granted else { DispatchQueue.main.async { exit(3) }; return }
             let content = UNMutableNotificationContent()
-            content.title = self.opts["title"] ?? "黑武士"
+            content.title = self.opts["title"] ?? "Darth Vader"
             content.subtitle = "\(EMOJI[persona] ?? "") \(WHO[persona] ?? persona) · 点击查看完整详情"
             content.body = shorten(self.opts["body"] ?? "", 150)
             content.sound = .default

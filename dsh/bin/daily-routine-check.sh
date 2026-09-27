@@ -105,7 +105,7 @@ if [[ "$UPTIME_DAYS" -ge 10 ]] || { [[ -n "$WS_CPU" ]] && [[ "$WS_CPU" -ge 30 ]]
     echo "- ${RESTART_HINT} → 找合适时机重启 Mac（launchd 服务会自动恢复）" >> "$ROUTINE"
     _RMSG="已运行 ${UPTIME_DAYS} 天"
     [[ -n "$WS_CPU" && "$WS_CPU" -ge 30 ]] && _RMSG="${_RMSG}，WindowServer ${WS_CPU}% CPU（桌面合成负担）"
-    bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "建议重启 Mac" "${_RMSG}；launchd 服务会自动恢复" --component daily-routine --persona anna --cause "uptime ≥10 天或 WindowServer CPU ≥30%" --advice "找合适时机重启（重启前告知安娜即可）" >/dev/null 2>&1 || true
+    bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "建议重启 Mac" "${_RMSG}；launchd 服务会自动恢复" --component daily-routine --persona anna --cause "uptime ≥10 天或 WindowServer CPU ≥30%" --advice "找合适时机重启（重启前告知 Anna 即可）" >/dev/null 2>&1 || true
 else
     echo "- ✅ 系统运行健康：uptime ${UPTIME_DAYS} 天，WindowServer ${WS_CPU:-?}% CPU" >> "$ROUTINE"
 fi
