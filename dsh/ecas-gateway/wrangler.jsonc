@@ -1,0 +1,21 @@
+{
+  // ECAS Gateway —— 访客入口 Worker（路径白名单 + VPC Service 中继）
+  // 部署：cd ~/.files/dsh/ecas-gateway && npx wrangler deploy
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ecas-gateway",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": true,
+  "vpc_services": [
+    {
+      // 目标 VPC Service 在 CF 控制台/CLI 里显示为 ecas-api
+      // Host 10.10.10.11 / HTTP 18080 / Tunnel 28ee6c0d-8eb6-4cb7-bee8-950de86f07b6
+      "binding": "ECAS_API",
+      "service_id": "01a0e0d0-a14b-7c61-8e0f-37f028ac77e0",
+      "remote": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
