@@ -5,7 +5,9 @@
  *       一次登录即可服务所有网页（账户层在网关，不在各网页）。
  *
  * 职责：
- *   ① 账户层：网关自持账户（KV `ACCOUNTS`）+ HMAC-SHA256 签名 cookie 会话（7 天，改密即失效）。
+ *   ① 账户层：账户记录存在 **ECAS 后端的 PostgreSQL**（表 `web_account`，实现在 web/backend/app/accounts.py），
+ *      本 Worker 只经 VPC 服务绑定调 `/internal/accounts*`（Bearer ECAS_TOKEN，不走公网）；
+ *      会话是自己签的 HMAC-SHA256 cookie（7 天，改密/停用即失效）。
  *      未登录一律拦在门口：网页 → 302 /login，API/WS → 401 JSON。
  *   ② 凭据不外发：浏览器 localStorage 里只有占位符 `ecas_token=account-session`（HTML 注入），
  *      真实后端令牌由本 Worker 转发时注入（HTTP 的 Authorization + WS 的 ?token=）⇒ 令牌不再随页面下发。
@@ -13,9 +15,12 @@
  *   ④ 原样中继到 VPC Service `ecas-api`（10.10.10.11:18080，outbound-only 隧道，ubuntu 不开入站端口）。
  *
  * 密钥只来自 wrangler secret（env.SESSION_SECRET / env.ECAS_TOKEN）；本文件不得写入任何凭据。
- * KV 记录：key `acct:<用户名小写>` → {username, role:'admin'|'user', algo:'pbkdf2-sha256', iter,
- *   salt(b64url), hash(b64url), created, must_change:bool, disabled:bool, se:int}
- *   se = 会话世代：改密/重置 +1 ⇒ 该账户此前发出的 cookie 全部立即失效。
+ * 账户记录（库表 `web_account`）：username / role('admin'|'user') / disabled / must_change /
+ *   algo('pbkdf2-sha256') / iter / salt(b64url) / hash(b64url) / se / created_at / last_login_at。
+ *   口令哈希**不出库**：本 Worker 只把明文转发给 `/internal/accounts/<u>/verify` 校验，
+ *   列表/详情接口不返回 salt/hash。
+ *   se = 会话世代：改密/重置/停用 +1 ⇒ 该账户此前发出的 cookie 全部立即失效。
+ * KV（binding `ACCOUNTS`）现在**只**存登录限速计数 `rl:<ip>`（易失、可丢），不再存任何账户记录。
  */
 
 // 静态资源：精确路径
@@ -91,12 +96,6 @@ async function hmac(secret, msg) {
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64u(await crypto.subtle.sign('HMAC', key, enc.encode(msg)));
 }
-async function pbkdf2(password, saltB64, iter) {
-  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: unb64u(saltB64), iterations: iter, hash: 'SHA-256' }, key, 256);
-  return b64u(bits);
-}
 
 function secHeaders(extra) {
   return Object.assign({
@@ -125,41 +124,73 @@ function redirect(location, extra) {
   });
 }
 
-/* ============================ 账户存取 ============================ */
+/* ==================== 账户存取（走 ECAS 后端数据库） ==================== */
+/* 账户的权威存储是 ECAS 后端的 PostgreSQL（表 web_account，见 web/backend/app/accounts.py）：
+ *   · 本 Worker **不再**用 KV 存账户；KV 只留登录限速计数；
+ *   · 口令哈希不出库 ⇒ 校验/改密都调后端，本 Worker 只转发；
+ *   · 只走 VPC 服务绑定（env.ECAS_API）+ 服务令牌（env.ECAS_TOKEN），不经过公网。
+ * 后端返回的状态码：401=口令错 / 404=账户不存在 / 409=已存在 / 400=校验不过 / 5xx=后端故障。 */
+// ⚠️ VPC binding 必须用**目标服务自己的 host:port**（type=http / http_port 18080）：
+//    写成别的域名会报 `port_not_open ... failed to build target strategy`
+//    （同下方 /api/* 中继处的实测注释）。故与中继用同一个 origin。
+const API_ORIGIN = 'http://10.10.10.11:18080';
+const acctPath = (u) => '/internal/accounts/' + encodeURIComponent(String(u || '').trim().toLowerCase());
 
-const acctKey = (u) => 'acct:' + String(u || '').trim().toLowerCase();
-
-async function getAccount(env, u) {
-  try { return await env.ACCOUNTS.get(acctKey(u), 'json'); } catch { return null; }
+async function apiFetch(env, path, init) {
+  const req = new Request(API_ORIGIN + path, Object.assign({}, init || {}, {
+    headers: Object.assign({
+      'authorization': 'Bearer ' + env.ECAS_TOKEN,
+      'content-type': 'application/json',
+    }, (init && init.headers) || {}),
+  }));
+  return env.ECAS_API.fetch(req);
 }
-async function putAccount(env, acc) {
-  await env.ACCOUNTS.put(acctKey(acc.username), JSON.stringify(acc));
+async function apiJson(env, path, init) {
+  let res;
+  try {
+    res = await apiFetch(env, path, init);
+  } catch (e) {
+    console.log('ACCOUNT-API-UNREACHABLE', path, String(e));
+    return { status: 0, ok: false, body: { detail: '账户服务不可达（服务绑定/令牌？）' } };
+  }
+  let body = {};
+  try { body = await res.json(); } catch { /* 非 JSON（如 502 HTML）就当空 */ }
+  return { status: res.status, ok: res.ok, body: body || {} };
+}
+function apiError(res) {
+  const d = res && res.body && res.body.detail;
+  if (typeof d === 'string' && d) return d;
+  if (res && res.status === 401) return '用户名或口令不正确';
+  if (res && res.status === 0) return '账户服务不可达，请稍后再试';
+  return '账户服务出错（HTTP ' + ((res && res.status) || 0) + '）';
+}
+async function getAccount(env, u) {
+  if (!u) return null;
+  const r = await apiJson(env, acctPath(u), { method: 'GET' });
+  return r.ok && r.body.account ? r.body.account : null;
 }
 async function listAccounts(env) {
-  const out = [];
-  let cursor;
-  do {
-    const page = await env.ACCOUNTS.list({ prefix: 'acct:', cursor });
-    for (const k of page.keys) {
-      const v = await env.ACCOUNTS.get(k.name, 'json');
-      if (v && v.username) out.push(v);
-    }
-    cursor = page.list_complete ? null : page.cursor;
-  } while (cursor);
-  return out.sort((a, b) => (a.username < b.username ? -1 : 1));
+  const r = await apiJson(env, '/internal/accounts', { method: 'GET' });
+  return r.ok && Array.isArray(r.body.accounts) ? r.body.accounts : [];
 }
-async function makeAccount(username, password, role, mustChange) {
-  const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
-  return {
-    username, role: role === 'admin' ? 'admin' : 'user', algo: 'pbkdf2-sha256', iter: PBKDF2_ITER,
-    salt, hash: await pbkdf2(password, salt, PBKDF2_ITER),
-    created: new Date().toISOString(), must_change: !!mustChange, disabled: false, se: 1,
-  };
+/** 登录用：明文口令只在这一次转发里出现，返回后端的原始结果（调用方区分 401 与 5xx）。 */
+async function verifyPassword(env, u, password) {
+  return apiJson(env, acctPath(u) + '/verify', { method: 'POST', body: JSON.stringify({ password: password }) });
 }
-async function checkPassword(acc, password) {
-  if (!acc || !acc.salt || !acc.hash) return false;
-  const h = await pbkdf2(password, acc.salt, acc.iter || PBKDF2_ITER);
-  return eqConst(h, acc.hash);
+async function createAccount(env, username, password, role, mustChange) {
+  return apiJson(env, '/internal/accounts', {
+    method: 'POST',
+    body: JSON.stringify({ username, password, role, must_change: !!mustChange, se: 1 }),
+  });
+}
+async function changePassword(env, u, body) {
+  return apiJson(env, acctPath(u) + '/password', { method: 'POST', body: JSON.stringify(body) });
+}
+async function patchAccount(env, u, patch) {
+  return apiJson(env, acctPath(u), { method: 'PATCH', body: JSON.stringify(patch) });
+}
+async function deleteAccount(env, u) {
+  return apiJson(env, acctPath(u), { method: 'DELETE' });
 }
 
 /* ============================ 会话 ============================ */
@@ -350,7 +381,7 @@ function pageAdmin(me, accounts, msg, type = 'ok') {
       <td class="mono">${esc(a.username)}${self ? '<span class="pill me">当前账户</span>' : ''}</td>
       <td>${role}</td>
       <td>${state}</td>
-      <td class="mono" style="color:#8b9bab" title="${esc(a.created || '')}">${esc((a.created || '').slice(0, 10) || '—')}</td>
+      <td class="mono" style="color:#8b9bab" title="${esc(a.created_at || '')}">${esc((a.created_at || '').slice(0, 10) || '—')}</td>
       <td><form method="post" action="/admin/accounts" class="acts">
         <input type="hidden" name="username" value="${esc(a.username)}">
         <button class="btn ${a.disabled ? 'primary' : 'warn'}" name="action" value="${a.disabled ? 'enable' : 'disable'}">${a.disabled ? '启用' : '停用'}</button>
@@ -499,8 +530,13 @@ export default {
       // NFKC 归一：中文输入法/全角状态打出的 ｘｓｈ 会被折成 xsh，避免「用户名或口令不正确」的无谓误判
       const username = String(form.get('username') || '').normalize('NFKC').trim().toLowerCase();
       const password = String(form.get('password') || '');
-      const acc = await getAccount(env, username);
-      if (!acc || acc.disabled || !(await checkPassword(acc, password))) {
+      const vr = await verifyPassword(env, username, password);
+      if (!vr.ok && vr.status !== 401 && vr.status !== 404) {
+        console.log('LOGIN-UPSTREAM-FAIL', JSON.stringify({ user: username, status: vr.status }));
+        return html(pageLogin('账户服务暂时不可用，请稍后再试'), 503);
+      }
+      const acc = vr.ok ? vr.body.account : null;
+      if (!acc || acc.disabled) {
         await rlBump(env, ip, rl);
         // 仅记用户名与输入特征（绝不记口令），便于 wrangler tail 定位浏览器侧输入问题
         console.log('LOGIN-FAIL', JSON.stringify({ user: username, len: password.length,
@@ -536,26 +572,31 @@ export default {
       const oldPw = String(form.get('old') || '');
       const newPw = String(form.get('new') || '');
       const confirm = String(form.get('confirm') || '');
-      if (!(await checkPassword(sess, oldPw))) return html(pagePassword(sess, '当前口令不正确'), 401);
+      const vold = await verifyPassword(env, sess.username, oldPw);
+      if (!vold.ok && vold.status !== 401 && vold.status !== 404) {
+        return html(pagePassword(sess, '账户服务暂时不可用，请稍后再试'), 503);
+      }
+      if (!vold.ok) return html(pagePassword(sess, '当前口令不正确'), 401);
       if (newPw.length < MIN_PW) return html(pagePassword(sess, `新口令至少 ${MIN_PW} 个字符`), 400);
       if (newPw !== confirm) return html(pagePassword(sess, '两次输入的新口令不一致'), 400);
       if (newPw === oldPw) return html(pagePassword(sess, '新口令不能与当前口令相同'), 400);
-      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
-      const updated = Object.assign({}, sess, {
-        salt, hash: await pbkdf2(newPw, salt, PBKDF2_ITER), iter: PBKDF2_ITER,
-        must_change: false, se: (sess.se || 0) + 1,
-      });
-      await putAccount(env, updated);
+      const pr = await changePassword(env, sess.username, { new_password: newPw, must_change: false });
+      if (!pr.ok) return html(pagePassword(sess, apiError(pr)), 400);
+      const updated = pr.body.account;   // 后端已 se+1，下面据此重签 cookie
       return redirect('/', { 'set-cookie': cookieHeader(await makeSession(env, updated), SESSION_TTL) });
     }
 
     /* ---------- 账户管理（仅管理员） ---------- */
-    if (path === '/admin' || path === '/admin/accounts') {
+    if (path === '/admin' || path === '/admin/accounts' || path === '/admin/accounts.json') {
       if (sess.role !== 'admin') return json(403, { error: 'admin only' });
       const all = await listAccounts(env);
 
       if (path === '/admin' && (method === 'GET' || method === 'HEAD')) {
         return html(pageAdmin(sess, all, url.searchParams.get('m') || ''));
+      }
+      // 机器可读清单：给本地 CLI（gateway-accounts.sh）用，只认管理员会话
+      if (path === '/admin/accounts.json' && (method === 'GET' || method === 'HEAD')) {
+        return json(200, { accounts: all });
       }
       if (path !== '/admin/accounts' || method !== 'POST') return json(405, { error: 'method not allowed' });
 
@@ -571,7 +612,8 @@ export default {
         if (!USER_RE.test(username)) return html(pageAdmin(sess, all, '用户名不合法：2–32 位小写字母/数字/._-，须以字母或数字开头', 'err'), 400);
         if (target) return html(pageAdmin(sess, all, `账户 ${username} 已存在`, 'err'), 409);
         if (password.length < MIN_PW) return html(pageAdmin(sess, all, `初始口令至少 ${MIN_PW} 个字符`, 'err'), 400);
-        await putAccount(env, await makeAccount(username, password, role, mustChange));
+        const cr = await createAccount(env, username, password, role, mustChange);
+        if (!cr.ok) return html(pageAdmin(sess, all, apiError(cr), 'err'), cr.status === 409 ? 409 : 400);
         return redirect('/admin?m=' + encodeURIComponent(`已创建账户 ${username}`));
       }
 
@@ -581,30 +623,28 @@ export default {
       }
 
       if (action === 'disable' || action === 'enable') {
-        target.disabled = action === 'disable';
-        if (target.disabled) target.se = (target.se || 0) + 1;     // 停用同时踢掉既有会话
-        await putAccount(env, target);
-        return redirect('/admin?m=' + encodeURIComponent(`已${target.disabled ? '停用' : '启用'} ${username}`));
+        const disabled = action === 'disable';
+        const r = await patchAccount(env, username, { disabled });   // 停用同时 se+1，踢掉既有会话
+        if (!r.ok) return html(pageAdmin(sess, all, apiError(r), 'err'), 400);
+        return redirect('/admin?m=' + encodeURIComponent(`已${disabled ? '停用' : '启用'} ${username}`));
       }
       if (action === 'force_change') {
-        target.must_change = true;
-        await putAccount(env, target);
+        const r = await patchAccount(env, username, { must_change: true });
+        if (!r.ok) return html(pageAdmin(sess, all, apiError(r), 'err'), 400);
         return redirect('/admin?m=' + encodeURIComponent(`${username} 下次登录须改密`));
       }
       if (action === 'reset') {
         const password = String(form.get('password') || '');
         if (password.length < MIN_PW) return html(pageAdmin(sess, all, `新口令至少 ${MIN_PW} 个字符`, 'err'), 400);
-        const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
-        target.salt = salt;
-        target.hash = await pbkdf2(password, salt, PBKDF2_ITER);
-        target.iter = PBKDF2_ITER;
-        target.must_change = true;
-        target.se = (target.se || 0) + 1;
-        await putAccount(env, target);
+        // must_change 默认 1（网页重置后首登改密）；CLI 的 passwd 传 0 = 不强制
+        const mustChange = String(form.get('must_change') ?? '1') === '1';
+        const r = await changePassword(env, username, { new_password: password, must_change: mustChange });
+        if (!r.ok) return html(pageAdmin(sess, all, apiError(r), 'err'), 400);
         return redirect('/admin?m=' + encodeURIComponent(`已重置 ${username} 的口令`));
       }
       if (action === 'delete') {
-        await env.ACCOUNTS.delete(acctKey(username));
+        const r = await deleteAccount(env, username);
+        if (!r.ok) return html(pageAdmin(sess, all, apiError(r), 'err'), 400);
         return redirect('/admin?m=' + encodeURIComponent(`已删除账户 ${username}`));
       }
       return json(400, { error: 'unknown action' });
