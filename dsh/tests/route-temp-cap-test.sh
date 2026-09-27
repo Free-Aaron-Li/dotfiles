@@ -1,0 +1,143 @@
+#!/bin/bash
+# ~/.files/dsh/tests/route-temp-cap-test.sh — 温度驱动限频（先生 2026-09-27 令）离线回归
+#
+#   规则（先生原话）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
+#     ⇒ GPU ≥76℃ **连续** 30 分钟 ⇒ 降一档（900→780→660→560，每再连续 30 分钟降一档）
+#     ⇒ ≤75℃ 连续 2 拍 ⇒ 升回；阶梯回到 900 后窗口外才 -rgc 完全解锁（窗口内只回到安静档 900MHz）
+#     ⇒ 温度掉到 76℃ 以下 ⇒「连续」计时清零；游戏模式一律不限频
+#
+# 手法：把 hindsight-route.sh 的函数区（主流程 `case "$MODE" in` 之前）抽到临时文件 source 进来，
+#       PATH 前面塞一个假 ssh（读 FAKE_TEMP、把命令记入 FAKE_SSH_LOG），
+#       用 LAPTOP_FAKE_NOW 做时间旅行，用临时 HOME / LAPTOP_CAP_STATE / LAPTOP_CAP_MARK 隔离状态。
+set -uo pipefail
+
+ROUTE="$HOME/.files/dsh/bin/hindsight-route.sh"
+[ -f "$ROUTE" ] || { echo "找不到 $ROUTE"; exit 2; }
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+HOME_T="$TMP/home"; mkdir -p "$HOME_T/.dsh" "$TMP/bin"
+export FAKE_SSH_LOG="$TMP/ssh.log"; : > "$FAKE_SSH_LOG"
+
+cat > "$TMP/bin/ssh" <<'SH'
+#!/bin/bash
+cmd="$*"
+echo "$cmd" >> "$FAKE_SSH_LOG"
+case "$cmd" in
+  *"--query-gpu=temperature.gpu"*) echo "${FAKE_TEMP:-0}" ;;
+  *) exit 0 ;;
+esac
+SH
+chmod +x "$TMP/bin/ssh"
+
+# 抽函数区（到主流程 case 之前）
+N=$(grep -n '^case "\$MODE" in' "$ROUTE" | head -1 | cut -d: -f1)
+if [ -z "$N" ] || [ "$N" -lt 100 ]; then echo "抽不到函数区边界（N=$N）"; exit 2; fi
+sed -n "1,$((N-1))p" "$ROUTE" > "$TMP/funcs.sh" || exit 2
+
+export HOME="$HOME_T"
+export LAPTOP_CAP_STATE="$HOME_T/.dsh/laptop-temp-cap-state"
+export LAPTOP_CAP_MARK="$HOME_T/.dsh/laptop-temp-capped"
+export PATH="$TMP/bin:$PATH"
+RLOG="$HOME_T/.dsh/hindsight-route.log"
+
+PASS=0; FAIL=0
+ok(){ PASS=$((PASS+1)); echo "  ✅ $1"; }
+no(){ FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+chk(){ [ "$2" = "$3" ] && ok "$1（=$2）" || no "$1：期望 [$3] 实际 [$2]"; }
+marker(){ [ -f "$LAPTOP_CAP_MARK" ] && cat "$LAPTOP_CAP_MARK" || echo none; }
+capf(){ [ -f "$HOME_T/.dsh/laptop-gpu-cap-mhz" ] && cat "$HOME_T/.dsh/laptop-gpu-cap-mhz" || echo none; }
+stget(){ awk -F= -v k="$1" '$1==k{sub(/^[^=]*=/,"",$0); print; exit}' "$LAPTOP_CAP_STATE" 2>/dev/null; }
+lgc(){ local n; n=$(grep -c -- "-lgc 210,$1" "$FAKE_SSH_LOG" 2>/dev/null); echo "${n:-0}"; }
+rgc(){ local n; n=$(grep -c -- 'nvidia-smi -rgc' "$FAKE_SSH_LOG" 2>/dev/null); echo "${n:-0}"; }
+linlog(){ local n; n=$(grep -c -- "$1" "$RLOG" 2>/dev/null); echo "${n:-0}"; }
+reset_all(){ rm -f "$LAPTOP_CAP_STATE" "$LAPTOP_CAP_MARK" "$HOME_T/.dsh/laptop-gpu-cap-mhz" "$HOME_T/.dsh/laptop-gpu-capped"; : > "$FAKE_SSH_LOG"; rm -f "$RLOG"; }
+# tick <温度> <now> [gaming=0] [窗口内=0]   —— 窗口/强制安静用覆盖函数固定，避免测试受真实时钟影响
+tick(){ local t="$1" n="$2" g="${3:-0}" w="${4:-0}"
+  ( export FAKE_TEMP="$t" LAPTOP_FAKE_NOW="$n" LAPTOP_TEMP_CAP_ENABLE=1
+    source "$TMP/funcs.sh" >/dev/null 2>&1
+    in_window(){ [ "$w" = "1" ]; }
+    quiet_force_active(){ [ "$w" = "1" ]; }
+    laptop_temp_cap_tick 1 "$g" ) >/dev/null 2>&1; }
+say(){ echo; echo "── $1"; }
+
+echo "== route.sh 温度限频回归（先生令：连续 30 分钟才降频 / ≤75℃ 才恢复）=="
+
+# ---------- T1：连续不够 30 分钟绝不降频 ----------
+say "T1 连续 30 分钟门槛"
+reset_all
+tick 79 1000;  chk "t=0s 不限频" "$(marker)" "none"
+tick 79 1800;  chk "t=+13min 不限频" "$(marker)" "none"
+tick 79 2799;  chk "t=+1799s 仍不限频" "$(marker)" "none"
+tick 79 2800;  chk "t=+1800s 降一档" "$(marker)" "900"
+chk "上限文件同步" "$(capf)" "900"
+chk "ssh 里出现 -lgc 210,900" "$(lgc 900)" "1"
+chk "状态记录 step" "$(stget step)" "1"
+chk "状态记录 hot_since" "$(stget hot_since)" "1000"
+chk "日志含『已连续 1800s』" "$(linlog '已连续 1800s')" "1"
+
+# ---------- T2：温度掉下去 ⇒「连续」计时清零 ----------
+say "T2 高温不连续 ⇒ 计时清零"
+tick 74 2900;  chk "掉到 74℃ ⇒ hot_since 清空" "$(stget hot_since)" ""
+chk "cool_ticks 记 1" "$(stget cool_ticks)" "1"
+tick 79 3000;  chk "重新开始计时" "$(stget hot_since)" "3000"
+tick 79 4799;  chk "重启后 1799s 不降档（step 仍 1）" "$(stget step)" "1"
+chk "未再发 -lgc 780" "$(lgc 780)" "0"
+
+# ---------- T3：持续高温，每再连续 30 分钟降一档，最低 560 ----------
+say "T3 阶梯：每再 30 分钟降一档，最低 560MHz"
+tick 79 4800;  chk "又满 1800s ⇒ 780" "$(marker)" "780"
+tick 79 6600;  chk "再 1800s ⇒ 660" "$(marker)" "660"
+tick 79 8400;  chk "再 1800s ⇒ 560" "$(marker)" "560"
+tick 79 10200; chk "已是底档 ⇒ 保持 560" "$(marker)" "560"
+chk "底档只下发一次 -lgc 560" "$(lgc 560)" "1"
+
+# ---------- T4：75℃ 恢复门槛（连续 2 拍） ----------
+say "T4 恢复门槛 ≤75℃（连续 2 拍才升回）"
+tick 76 10300; chk "76℃（触发线与恢复线之间）⇒ 不动" "$(marker)" "560"
+chk "cool_ticks 归零" "$(stget cool_ticks)" "0"
+tick 75 10400; chk "75℃ 第 1 拍 ⇒ 不动" "$(marker)" "560"
+tick 75 10500; chk "75℃ 第 2 拍 ⇒ 升一档 660" "$(marker)" "660"
+chk "状态 step 回到 3" "$(stget step)" "3"
+tick 74 10600; tick 74 10700; chk "继续 ≤75℃ ⇒ 780" "$(marker)" "780"
+tick 74 10800; tick 74 10900; chk "继续 ≤75℃ ⇒ 900" "$(marker)" "900"
+chk "日志含『升算力：上限 900MHz』" "$(linlog '升算力：上限 900MHz')" "1"
+
+# ---------- T5：回到 900 后窗口外 ⇒ 完全解锁 ----------
+say "T5 阶梯回到 900 后（窗口外）完全解锁"
+tick 74 11000; chk "900 档第 1 拍 ≤75℃ ⇒ 仍 900" "$(marker)" "900"
+tick 74 11100; chk "第 2 拍 ⇒ 解锁（标记消失）" "$(marker)" "none"
+chk "上限文件清掉" "$(capf)" "none"
+chk "下发过 -rgc" "$([ "$(rgc)" -ge 1 ] && echo yes || echo no)" "yes"
+chk "状态 step=0" "$(stget step)" "0"
+chk "日志含『解除限频』" "$(linlog '解除限频')" "1"
+
+# ---------- T6：安静窗口内只回到 900，绝不完全解锁 ----------
+say "T6 安静窗口内不放开发满速"
+reset_all
+tick 79 20000; tick 79 21800; chk "先限到 900" "$(marker)" "900"
+tick 74 21900 0 1; tick 74 22000 0 1
+chk "≤75℃ 两拍：仍在安静窗口 ⇒ 保持 900（不解锁）" "$(marker)" "900"
+chk "没有下发 -rgc" "$(rgc)" "0"
+chk "日志含『安静窗口』" "$(linlog '安静窗口')" "1"
+
+# ---------- T7：游戏模式绝不限频，且清掉已有限频 ----------
+say "T7 游戏模式优先"
+reset_all
+tick 79 30000; tick 79 31800; chk "先限到 900" "$(marker)" "900"
+tick 79 31900 1
+chk "游戏 ⇒ 标记被清" "$(marker)" "none"
+chk "游戏 ⇒ 状态文件被清" "$([ -f "$LAPTOP_CAP_STATE" ] && echo exists || echo gone)" "gone"
+chk "游戏 ⇒ 已 -rgc" "$([ "$(rgc)" -ge 1 ] && echo yes || echo no)" "yes"
+chk "日志含『游戏优先』" "$(linlog '游戏优先')" "1"
+
+# ---------- T8：76℃ 以下无论多久都不降频 ----------
+say "T8 触发线以下绝不影响算力"
+reset_all
+for t in 40000 42000 99999; do tick 75 "$t"; done
+chk "长期 75℃ ⇒ 始终未限频" "$(marker)" "none"
+chk "从未下发 -lgc" "$(lgc 900)" "0"
+chk "从未下发 -rgc" "$(rgc)" "0"
+
+echo
+echo "== 结果：通过 $PASS / 失败 $FAIL =="
+[ "$FAIL" = "0" ] || exit 1

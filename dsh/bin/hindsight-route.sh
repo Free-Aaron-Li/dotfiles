@@ -19,6 +19,18 @@ LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
 IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER=300
 # 安静档当前 GPU 上限（MHz）：热-负载联动会在 900/780/660/560 之间调档（先生令：声音优先 ⇒ 过热降算力）
 GPU_CAP_FILE="$HOME/.dsh/laptop-gpu-cap-mhz"
+# ★ 2026-09-27 先生令（限频门槛，原话）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
+#   ⇒ 唯一的算力降档权威 = laptop_temp_cap_tick()：GPU ≥ CAP_TRIGGER_TEMP(76℃) **连续** CAP_AFTER_SECS(1800s)
+#     才降一档（900→780→660→560，每再连续 30 分钟再降一档）；≤ CAP_RELEASE_TEMP(75℃) 连续
+#     CAP_RELEASE_TICKS(2 拍) 才升回/解锁。温度不连续（掉到 76℃ 以下）计时清零；游戏模式一律不限频。
+#   ⚠️ 旧的「≥76℃ 连续 3 分钟降一档 / ≤70℃ 5 分钟升回」阶梯已按先生令废止（见 laptop_clock_watchdog 注释）。
+CAP_STATE="${LAPTOP_CAP_STATE:-$HOME/.dsh/laptop-temp-cap-state}"   # hot_since/step/step_since/cool_ticks
+CAP_MARK="${LAPTOP_CAP_MARK:-$HOME/.dsh/laptop-temp-capped}"       # 温度限频生效中（只能由温度回升解除）
+CAP_TRIGGER_TEMP="${LAPTOP_CAP_TRIGGER_TEMP:-76}"
+CAP_RELEASE_TEMP="${LAPTOP_CAP_RELEASE_TEMP:-75}"
+CAP_AFTER_SECS="${LAPTOP_CAP_AFTER_SECS:-1800}"
+CAP_RELEASE_TICKS="${LAPTOP_CAP_RELEASE_TICKS:-2}"
+CAP_LADDER="900 780 660 560"
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
 QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
@@ -225,6 +237,112 @@ laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1
 #   两个入口都幂等：quiet 已接管时只做一次 tasklist 检查；auto 无本地标记时零 ssh 秒退。
 fan_quiet_ensure(){ "$HOME/.files/dsh/bin/laptop-fan.sh" quiet >/dev/null 2>&1 || true; }
 fan_auto_ensure(){ "$HOME/.files/dsh/bin/laptop-fan.sh" auto >/dev/null 2>&1 || true; }
+# ---------- 温度驱动算力降档（先生 2026-09-27 令） ----------
+#   规则：GPU ≥ CAP_TRIGGER_TEMP 连续 CAP_AFTER_SECS ⇒ 降一档（900/780/660/560，每再连续 30 分钟再降）；
+#         温度掉到触发线以下 ⇒ 「连续」计时清零；温度 ≤ CAP_RELEASE_TEMP 连续 CAP_RELEASE_TICKS 拍 ⇒ 升回
+#         （安静窗口内只升回安静档默认 900MHz，绝不夜里完全放开；窗口外才 -rgc 解锁）。
+laptop_now(){ [ -n "${LAPTOP_FAKE_NOW:-}" ] && { echo "$LAPTOP_FAKE_NOW"; return 0; }; date +%s; }
+laptop_temp_cap_active(){ [ -f "$CAP_MARK" ]; }
+cap_state_get(){ [ -f "$CAP_STATE" ] || return 0
+  awk -F= -v k="$1" '$1==k{sub(/^[^=]*=/,"",$0); print; exit}' "$CAP_STATE" 2>/dev/null; }
+cap_state_set(){ local tmp; tmp=$(mktemp); local k line keys=" " kv
+  for kv in "$@"; do keys="$keys${kv%%=*} "; done
+  if [ -f "$CAP_STATE" ]; then
+    while IFS= read -r line; do k="${line%%=*}"
+      case "$keys" in *" $k "*) continue;; esac
+      [ -n "$line" ] && echo "$line" >> "$tmp"
+    done < "$CAP_STATE"
+  fi
+  for kv in "$@"; do echo "$kv" >> "$tmp"; done
+  mv "$tmp" "$CAP_STATE"; }
+cap_ladder_mhz(){ local i=0 m; for m in $CAP_LADDER; do i=$((i+1)); [ "$i" = "$1" ] && { echo "$m"; return 0; }; done; echo 560; }
+cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
+  local mhz="$1"
+  if [ "$mhz" = "0" ]; then laptop_full_clocks; rm -f "$CAP_MARK"; return 0; fi
+  ssh_l "nvidia-smi -lgc 210,$mhz" >/dev/null 2>&1 || return 1
+  : > "$HOME/.dsh/laptop-gpu-capped"; echo "$mhz" > "$GPU_CAP_FILE"; echo "$mhz" > "$CAP_MARK"
+  return 0; }
+
+laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
+  local up="${1:-0}" gaming="${2:-0}" now tmp hot step cool ss held sheld mhz nstep
+  [ "${LAPTOP_TEMP_CAP_ENABLE:-1}" = "1" ] || return 0
+  [ "$up" = "1" ] || return 0
+  if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频
+     if laptop_temp_cap_active; then log "先生游戏模式 ⇒ 解除温度限频（游戏优先，恢复满速）"; fi
+     laptop_temp_cap_active && cap_apply 0
+     rm -f "$CAP_STATE"; return 0
+  fi
+  tmp=$(ssh_l 'nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits' | tr -d ' \r')
+  case "${tmp:-x}" in ''|*[!0-9]*) return 0 ;; esac
+  now=$(laptop_now)
+  hot=$(cap_state_get hot_since); step=$(cap_state_get step); cool=$(cap_state_get cool_ticks); ss=$(cap_state_get step_since)
+  case "${step:-x}" in ''|*[!0-4]*) step=0 ;; esac
+  case "${cool:-x}" in ''|*[!0-9]*) cool=0 ;; esac
+  if [ "$tmp" -ge "$CAP_TRIGGER_TEMP" ]; then
+     cool=0
+     if [ -z "${hot:-}" ]; then hot=$now; ss=$now; fi   # 连续性重新开始 ⇒ 档次计时也从头算（先生令：连续 30 分钟）
+     held=$(( now - hot ))
+     if [ "$step" = "0" ]; then
+        if [ "$held" -ge "$CAP_AFTER_SECS" ]; then
+           mhz=$(cap_ladder_mhz 1)
+           if cap_apply "$mhz"; then
+              step=1; ss=$now
+              log "温度限频：GPU ${tmp}℃ ≥${CAP_TRIGGER_TEMP}℃ 已连续 ${held}s（≥${CAP_AFTER_SECS}s）⇒ 降算力：上限 ${mhz}MHz"
+              nlog warn "GPU 持续高温 → 已限频 ${mhz}MHz" "GPU ${tmp}℃ 已连续 ${held}s 不低于 ${CAP_TRIGGER_TEMP}℃，按先生令降算力" \
+                 --persona anna --points "上限 900→${mhz}MHz（阶梯 900/780/660/560，每再连续 ${CAP_AFTER_SECS}s 再降一档）；降到 ≤${CAP_RELEASE_TEMP}℃ 才恢复" \
+                 --cause "持续高负载（本地推理打满这块 8GB GPU），温度长时间压不下来" \
+                 --advice "推理速度会略降（900MHz 实测 115W→54W、约 -28% 吞吐），换来温度和噪音下降"
+           fi
+        fi
+     else
+        sheld=$(( now - ${ss:-$now} ))
+        if [ "$step" -lt 4 ] && [ "$sheld" -ge "$CAP_AFTER_SECS" ]; then
+           nstep=$((step+1)); mhz=$(cap_ladder_mhz "$nstep")
+           if cap_apply "$mhz"; then
+              step=$nstep; ss=$now
+              log "温度限频：仍在 ${tmp}℃ ≥${CAP_TRIGGER_TEMP}℃ 又连续 ${sheld}s ⇒ 再降一档：上限 ${mhz}MHz"
+              nlog warn "GPU 仍持续高温 → 再降一档 ${mhz}MHz" "GPU ${tmp}℃ 连续 ${sheld}s 未低于 ${CAP_TRIGGER_TEMP}℃，算力上限降一档" \
+                 --persona anna --points "新上限 ${mhz}MHz（阶梯 900/780/660/560）" --cause "降一档仍压不住温度" \
+                 --advice "若到最低档仍 ≥${CAP_TRIGGER_TEMP}℃，建议减小 hindsight 并发或把部分任务挪到本机 Mac"
+           fi
+        fi
+     fi
+  else
+     hot=""
+     if [ "$tmp" -le "$CAP_RELEASE_TEMP" ]; then
+        cool=$(( cool + 1 ))
+        if [ "$step" -gt 0 ] && [ "$cool" -ge "$CAP_RELEASE_TICKS" ]; then
+           nstep=$(( step - 1 )); cool=0; ss=$now
+           if [ "$nstep" = "0" ]; then
+              if in_window || quiet_force_active; then
+                 if cap_apply 900; then step=1
+                    log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃，但仍在安静窗口 ⇒ 只回到安静档上限 900MHz（夜里不完全放开）"
+                 fi
+              else
+                 if cap_apply 0; then
+                    step=0
+                    log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍 ⇒ 解除限频（GPU 恢复满速）"
+                    nlog info "✅ GPU 已转凉 → 解除限频" "GPU ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃（连续 ${CAP_RELEASE_TICKS} 拍），已 nvidia-smi -rgc 恢复满速" \
+                       --persona anna --points "温度限频解除，风扇仍按当前档位（窗口外交还 EC / 窗口内安静曲线）" \
+                       --advice "再次连续 ≥${CAP_TRIGGER_TEMP}℃ 达 ${CAP_AFTER_SECS}s 会自动重新限频"
+                 fi
+              fi
+           else
+              mhz=$(cap_ladder_mhz "$nstep")
+              if cap_apply "$mhz"; then
+                 step=$nstep
+                 log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ ⇒ 升算力：上限 ${mhz}MHz"
+                 nlog info "GPU 转凉 → 升算力 ${mhz}MHz" "GPU ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍，上限升回 ${mhz}MHz" \
+                    --persona anna --points "阶梯 560→660→780→900，完全回到 900 后按温度再决定是否解锁"
+              fi
+           fi
+        fi
+     else
+        cool=0
+     fi
+  fi
+  cap_state_set "hot_since=${hot:-}" "step=$step" "cool_ticks=$cool" "step_since=${ss:-}" "last_temp=$tmp"
+}
 # ★ 限频粘性看门狗（2026-09-27 实测发现）：官方控制中心/显卡驱动事件会**静默撤销** -lgc，
 #   标记文件仍在 ⇒ route.sh 以为已限频、实际 SM 跑在 2250MHz/93W/86℃（等于降噪失效）。
 #   仅在载态（util ≥ 30%）探测，避免静息时钟偏低导致误判；补锁幂等，代价 = 每分钟一次 ssh。
@@ -244,25 +362,10 @@ laptop_clock_watchdog(){
         && { log "限频看门狗：SM ${sm}MHz（util ${util}%）⇒ 外部已撤销锁频，补锁 ${cap}MHz"; \
              nlog warn "GPU 限频被外部撤销 → 已补锁 ${cap}MHz" "实测 SM ${sm}MHz / util ${util}%（应 ≤${cap}MHz），已重新锁频降噪" --persona anna --cause "官方控制中心/显卡驱动事件会静默撤销 nvidia-smi -lgc" --advice "若频繁出现可考虑在 Windows 侧禁用相关服务（需先生确认）"; }
   fi
-  # ★ 热-负载联动（先生 2026-09-27 令：「安静模式下硬件负载应该符合该风扇条件下的温度，过高应该调整算力负载」）
-  #   声音优先 ⇒ 安静档里温度高就**降算力**（GPU 上限 900→780→660→560MHz），而不是提速风扇；
-  #   转凉再逐级升回。连续 3 分钟同向才动一档，避免抖动。
-  [ -n "$temp" ] || return 0
-  st=$(cat "$stf" 2>/dev/null || echo 0); case "$st" in ''|*[!0-9-]*) st=0 ;; esac
-  if [ "$temp" -ge 76 ] && [ "$cap" != "560" ]; then
-     if [ "$st" -ge 2 ]; then
-        case "$cap" in 900) cap=780 ;; 780) cap=660 ;; *) cap=560 ;; esac
-        ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 \
-           && { echo "$cap" > "$GPU_CAP_FILE"; echo 0 > "$stf"; log "安静档过热（${temp}℃ ≥76℃ 连续 3 分钟）⇒ 降算力：GPU 上限 ${cap}MHz（不提风扇转速）"; \
-                nlog warn "安静档过热 → 已降算力（GPU 上限 ${cap}MHz）" "风扇固定在安静档，温度偏高时按先生令改降算力而非提速" --persona anna --points "实测 GPU ${temp}℃；上限 900→${cap}MHz" --cause "安静风扇条件下负载超出该转速能压住的温度" --advice "若仍偏热可再降档或减少 hindsight 并发"; }
-     else echo $((st + 1)) > "$stf"; fi
-  elif [ "$temp" -le 70 ] && [ "$cap" != "900" ]; then
-     if [ "$st" -le -4 ]; then
-        case "$cap" in 560) cap=660 ;; 660) cap=780 ;; *) cap=900 ;; esac
-        ssh_l "nvidia-smi -lgc 210,$cap" >/dev/null 2>&1 \
-           && { echo "$cap" > "$GPU_CAP_FILE"; echo 0 > "$stf"; log "安静档转凉（${temp}℃ ≤70℃ 连续 5 分钟）⇒ 升算力：GPU 上限 ${cap}MHz"; }
-     else echo $((st - 1)) > "$stf"; fi
-  else echo 0 > "$stf"; fi
+  # ★ 2026-09-27 先生令（限频门槛）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
+  #   ⇒ 本看门狗只保留「补锁 + 风扇自愈」职责；**升/降档的唯一权威是 laptop_temp_cap_tick()**
+  #     （连续 ≥CAP_TRIGGER_TEMP 达 CAP_AFTER_SECS 才降一档；≤CAP_RELEASE_TEMP 连续 2 拍才升回/解锁）。
+  #   原来的「≥76℃ 连续 3 分钟降一档 / ≤70℃ 连续 5 分钟升回」已按先生令废止（降频太快、恢复线太低）。
   # ★ 风扇策略自愈（2026-09-27）：仍在安静档标记下但 FanPolicy 守护进程不在了 ⇒ 最多每 10 分钟重拉一次
   if [ -f "$HOME/.dsh/laptop-fan-quiet" ]; then
      local fnow flast; fnow=$(date +%s); flast=$(cat "$HOME/.dsh/.fan-policy-heal" 2>/dev/null || echo 0)
@@ -401,13 +504,16 @@ case "$MODE" in
            [ "$up" = "1" ] && { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || laptop_quiet_clocks; }
         else
            is_day_route || { route_switch_ok && apply_route day && log "窗口外 → 已切回 day 档（满功率）"; }
-           [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && laptop_full_clocks
+           # ★ 2026-09-27 先生令：温度限频生效中不得解锁（只能等温度 ≤CAP_RELEASE_TEMP 由温度规则解除）
+           [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && ! laptop_temp_cap_active && laptop_full_clocks
         fi
      fi
      # ★ 先生令 B 的收尾：游戏/降级结束且路由已离开 mac 档 ⇒ 停掉我们按需拉起的 Mac ollama
      if [ "$gaming" = "0" ] && ! is_mac_route; then mac_local_stop_if_ours; fi
      # ★ 限频粘性看门狗（任何分支之后都跑一次）：标记说「已限频」但实测 SM 很高 ⇒ 补锁
      laptop_clock_watchdog "$up"
+     # ★ 2026-09-27 先生令：温度驱动降频（GPU ≥76℃ **连续** 30 分钟才降一档；≤75℃ 连续 2 拍才升回/解锁）
+     laptop_temp_cap_tick "$up" "$gaming"
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
      #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
      #   watch 绝不自动恢复（否则 60s 内就会重新烧钱）
