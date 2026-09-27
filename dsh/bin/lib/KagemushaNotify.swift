@@ -25,9 +25,13 @@
 // 先生 2026-09-27 追加：确认动作必须有动画（「表明该项已经确定了」）+ 用 macOS 自带透明特性
 //   —— 详情窗/事件流窗底改为系统 vibrancy 材质（NSVisualEffectView .hudWindow，窗口不透明底
 //   与标题栏一并透明），窗口淡入；按确认时中央浮出一张 HUD 材质卡片：圆圈描边 + 对勾描边 +
-//   扩散环（失败为红叉），停留后淡出（详情窗→关闭、事件流窗→刷新列表）。
-//   开关与测试钩子：`NOTIFY_ANIM=0` 关动画；`--anim-hold 秒` 改停留时长（默认 1.05）；
-//   `--click "按钮名"` 让窗口自己按该按钮（自动化截图验证动画用）。
+//   扩散环（失败为红叉），停留后淡出（详情窗→关闭、事件流窗→原地刷新列表）。
+//   开关与测试钩子：`NOTIFY_ANIM=0` 关动画；`--anim-hold 秒` 改停留时长（详情默认 0.9、
+//   「确认全部」默认 0.45）；`--click "按钮名"` 让窗口自己按该按钮（自动化截图验证动画用）。
+// 先生 2026-09-27 追加（第二轮）：「刷新时间太快，与界面下文本融合闪烁刺眼，全部确认界面消失又太慢」
+//   ⇒ 卡片下方先铺一层系统 HUD 遮罩（NSVisualEffectView .hudWindow + withinWindow，压暗底图），
+//     卡片只与压暗后的背景混色，不再与文字糊在一起闪；列表刷新挪进遮罩后面**原地**换内容
+//     （`refreshListInPlace()`，不重建窗口）⇒ 界面不整窗闪；停留时长分开调（详情 0.9 / 列表 0.45）。
 import AppKit
 import UserNotifications
 
@@ -192,7 +196,7 @@ func detailText(_ e: [String: Any]) -> NSAttributedString {
     return s
 }
 
-// ── 确认动画（纯 AppKit + CoreAnimation，无外部依赖）────────────────────────
+// ── 确认动画（纯 AppKit + CoreAnimation，无外部依赖）NOTIFY_ANIM2────────────────────────
 func animEnabled() -> Bool {
     return (ProcessInfo.processInfo.environment["NOTIFY_ANIM"] ?? "1") != "0"
 }
@@ -200,9 +204,21 @@ func animEnabled() -> Bool {
 /// 在窗口中央浮出一张「已确认」卡片：系统 HUD 透明材质 + 圆圈/对勾描边 + 扩散环。
 /// hold 秒后淡出，淡出结束回调 done（详情窗→关窗；事件流窗→刷新列表）。
 func showConfirmOverlay(in window: NSWindow, mark: String, note: String,
-                        ok: Bool, hold: Double, done: @escaping () -> Void) {
+                        ok: Bool, hold: Double, midway: (() -> Void)? = nil,
+                        done: @escaping () -> Void) {
     guard let content = window.contentView else { done(); return }
     let tint: NSColor = ok ? .systemGreen : .systemRed
+
+    // 先生 2026-09-27：卡片曾与底下事件流文字「融合闪烁刺眼」⇒ 先压暗底图，卡片只与压暗后的
+    // 背景混色；列表刷新也在遮罩后面完成，界面不会闪。
+    // 注意：遮罩必须用普通图层视图 —— 窗口底本身已是 .behindWindow 材质，再嵌一层 .withinWindow
+    // 材质会去采样桌面、把窗口自己的内容整片盖掉（实测事件流文字全部看不见）。
+    let scrim = NSView(frame: content.bounds)
+    scrim.wantsLayer = true
+    scrim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+    scrim.autoresizingMask = [.width, .height]
+    scrim.alphaValue = 0
+    content.addSubview(scrim)
     let cardW: CGFloat = 320, cardH: CGFloat = 158
     let card = NSVisualEffectView(frame: NSRect(x: (content.bounds.width - cardW) / 2,
                                                 y: (content.bounds.height - cardH) / 2,
@@ -210,6 +226,7 @@ func showConfirmOverlay(in window: NSWindow, mark: String, note: String,
     card.material = .hudWindow
     card.blendingMode = .withinWindow
     card.state = .active
+    card.appearance = NSAppearance(named: .vibrantDark)
     card.wantsLayer = true
     card.layer?.cornerRadius = 22
     card.layer?.masksToBounds = true
@@ -274,25 +291,34 @@ func showConfirmOverlay(in window: NSWindow, mark: String, note: String,
 
     let finish: () -> Void = {
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
+            ctx.duration = 0.16
             card.animator().alphaValue = 0
+            scrim.animator().alphaValue = 0
         }, completionHandler: {
             card.removeFromSuperview()
+            scrim.removeFromSuperview()
             done()
         })
     }
 
     if !animEnabled() {
+        scrim.alphaValue = 1
         card.alphaValue = 1
         ring.strokeEnd = 1
         glyph.strokeEnd = 1
+        midway?()
         DispatchQueue.main.asyncAfter(deadline: .now() + hold) { finish() }
         return
     }
 
     NSAnimationContext.runAnimationGroup { ctx in
-        ctx.duration = 0.16
+        ctx.duration = 0.14
+        scrim.animator().alphaValue = 1
         card.animator().alphaValue = 1
+    }
+    // 卡片落定后立刻在遮罩后面换内容：刷新发生在暗处，界面不会「先闪一下再慢慢消失」
+    if let m = midway {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { m() }
     }
     let pop = CASpringAnimation(keyPath: "transform.scale")
     pop.fromValue = 0.92
@@ -346,9 +372,13 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     var curHash = ""
     var curBody: NSAttributedString?
     var buttonBar: NSStackView?
+    var curText: NSTextView?          // 当前窗口正文视图（供就地刷新用）
+    var listLines = 200               // 事件流窗当前显示条数（就地刷新要复用）
     var autoClicked = false
-    /// 确认卡片停留时长（`--anim-hold 秒`，默认 1.05）
-    var animHold: Double { Double(opts["anim-hold"] ?? "") ?? 1.05 }
+    /// 确认卡片停留时长（`--anim-hold 秒`）：详情窗默认 0.9（够看清对勾），
+    /// 事件流「确认全部」默认 0.45（先生 2026-09-27：那张消失太慢）
+    var animHold: Double { Double(opts["anim-hold"] ?? "") ?? 0.9 }
+    var animHoldList: Double { Double(opts["anim-hold"] ?? "") ?? 0.45 }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -534,6 +564,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         tv.textContainer?.containerSize = NSSize(width: 860, height: CGFloat.greatestFiniteMagnitude)
         tv.textStorage?.setAttributedString(body)
         curBody = body
+        curText = tv
         scroll.documentView = tv
 
         let bar = NSStackView()
@@ -572,6 +603,20 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 ctx.duration = 0.18
                 w.animator().alphaValue = 1
             }
+        }
+        if let p = opts["dump-window"], !p.isEmpty {
+            // 自动化验证钩子（2026-09-27）：窗口可能被全屏 App 挡在别的 Space 里截不到图
+            // ⇒ 让窗口自己把事实落盘，供复核（标题/透明/vibrancy/层级/几何）
+            let vv = w.contentView as? NSVisualEffectView
+            let vib = (vv != nil) || (w.contentView?.subviews.contains { $0 is NSVisualEffectView } ?? false)
+            let f = w.frame
+            let json = "{\"title\":\"\(w.title)\",\"isOpaque\":\(w.isOpaque),\"vibrancy\":\(vib),"
+                + "\"material\":\"\(vv == nil ? "none" : (vv!.material == .hudWindow ? "hudWindow" : "other"))\","
+                + "\"level\":\(w.level.rawValue),"
+                + "\"frame\":[\"\(Int(f.origin.x))\",\"\(Int(f.origin.y))\",\"\(Int(f.width))\",\"\(Int(f.height))\"],"
+                + "\"animEnabled\":\(animEnabled()),\"listLines\":\(listLines),"
+                + "\"ts\":\"\(ISO8601DateFormatter().string(from: Date()))\"}"
+            try? json.write(toFile: p, atomically: true, encoding: .utf8)
         }
         autoClickIfRequested()
     }
@@ -628,15 +673,39 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         return s
     }
 
+    /// 未确认告警摘要（把原 Kagemusha Alert.app 面板的「未确认告警」文本搬进动效窗标题）
+    /// 依据：`notify.sh pending` 每条未确认告警的行以 "! " 开头（无则输出「（无未确认告警）」）
+    func pendingSummary() -> String {
+        let (_, out) = runNotifyCapture(["pending"])
+        let n = out.split(separator: "\n").filter { $0.hasPrefix("! ") }.count
+        return n == 0 ? "无未确认告警" : "未确认 \(n) 条"
+    }
+
     func presentList() {
         let n = Int(opts["lines"] ?? "") ?? 200
+        listLines = n
         var buttons: [(String, Selector)] = [("刷新", #selector(refreshList)),
                                              ("确认全部", #selector(ackAll(_:)))]
         if !curHash.isEmpty { buttons.append(("返回详情", #selector(backDetail))) }
         buttons.append(("关闭", #selector(closeWin)))
-        present(title: "📜 通知事件流", body: eventsText(n), buttons: buttons)
+        present(title: "📜 通知事件流 · \(pendingSummary())", body: eventsText(n), buttons: buttons)
     }
-    @objc func refreshList() { presentList() }
+    @objc func refreshList() { refreshListInPlace() }
+
+    /// 事件流窗就地换内容（不重建窗口、不闪）：确认动画期间在遮罩后面刷新，手动「刷新」也用它
+    func refreshListInPlace() {
+        guard let tv = curText else { presentList(); return }
+        tv.textStorage?.setAttributedString(eventsText(listLines))
+        tv.window?.title = "📜 通知事件流 · \(pendingSummary())"
+        guard let bar = buttonBar else { return }
+        for case let b as NSButton in bar.arrangedSubviews {
+            b.isEnabled = true
+            if b.title.hasPrefix("✓ 已确认") {
+                b.title = "确认全部"
+                b.contentTintColor = nil
+            }
+        }
+    }
     @objc func backDetail() { if !curHash.isEmpty { showDetail(curHash) } }
 
     func runNotify(_ args: [String]) {
@@ -700,10 +769,10 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         let note = ok ? (n > 0 ? "共写入 \(n) 条确认记录" : "暂无未确认告警")
                       : "确认失败（rc=\(rc)）"
         guard let w = win else { return }
+        // 先生 2026-09-27：原来 done 里重建整窗 ⇒ 又闪又慢；改为遮罩后原地刷新，卡片随即淡出
         showConfirmOverlay(in: w, mark: ok ? "已确认全部 ✓" : "确认失败",
-                           note: note, ok: ok, hold: animHold) { [weak self] in
-            self?.presentList()
-        }
+                           note: note, ok: ok, hold: animHoldList,
+                           midway: { [weak self] in self?.refreshListInPlace() }) { }
     }
     @objc func openLog() { presentList() }
     @objc func copyAll() {
@@ -712,7 +781,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         pb.setString(curBody?.string ?? "", forType: .string)
     }
     @objc func closeWin() { win?.close() }
-    func windowWillClose(_ n: Notification) { NSApp.terminate(nil) }
+    func windowWillClose(_ n: Notification) { curText = nil; NSApp.terminate(nil) }
 
     // 点击横幅 → 详情
     func userNotificationCenter(_ center: UNUserNotificationCenter,
