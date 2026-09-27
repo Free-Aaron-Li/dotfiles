@@ -7,6 +7,9 @@
 #
 # 子命令：
 #   add <用户名> [--admin] [--force-change]   新建账户（口令在终端读两遍、不回显）
+#   new <用户名> [--admin] [--len N]         新建账户 + **自动生成随机口令**并双存（终端只打印读取路径，不回显）
+#   reset <用户名> [--len N]                 重置为新的随机口令（强制首登改密 + 会话世代 +1）并双存
+#   verify <用户名>                          真实登录探测（只报 HTTP 状态，不显示口令）
 #   passwd <用户名> [--force-change]          改口令（会话世代 +1 ⇒ 该账户已发出的 cookie 立即失效）
 #   list                                     列出账户（用户名/角色/状态/创建日，不含任何口令信息）
 #   disable <用户名> | enable <用户名>        停用/启用（停用同时踢掉既有会话）
@@ -30,10 +33,12 @@ ITER=100000
 MIN_PW=8
 NPM_CACHE="${GATEWAY_NPM_CACHE:-/tmp/npm-cache}"
 umask 077
+GATEWAY_BASE="${GATEWAY_BASE:-https://gateway.data-monitor.workers.dev}"
+CRED_KEYCHAIN="${GATEWAY_CRED_KEYCHAIN:-$HOME/.files/dsh/bin/cred-keychain.sh}"
 
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }   # bash 3.2 没有 ${x,,}
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -u/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 wr() { ( cd "$WORKER_DIR" && npm_config_cache="$NPM_CACHE" npx --yes wrangler@latest "$@" ); }
 
@@ -217,6 +222,91 @@ cmd_rm() {
   printf '已删除账户 %s 及其存的明文口令\n' "$u"
 }
 
+# 生成随机口令（去掉易混字符 I l O 0 1），指数级熵源：/dev/urandom
+gen_pw() {  # $1=长度（默认 18）
+  local n="${1:-18}"
+  LC_ALL=C tr -dc 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789' < /dev/urandom | head -c "$n"
+}
+
+cmd_new() {   # 新建账户 + 随机口令 + 双存（口令只落 keys/ 与钥匙串，终端不显示）
+  [ $# -ge 1 ] || die "new 需要用户名"
+  local u; u="$(lower "$1")"; shift
+  local role=user must=1 len=18
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --admin) role=admin ;;
+      --force-change) must=1 ;;
+      --no-force-change) must=0 ;;
+      --len) shift; [ -n "${1:-}" ] || die "--len 需要数字"; len="$1" ;;
+      --len=*) len="${1#--len=}" ;;
+      *) die "未知参数：$1" ;;
+    esac
+    shift
+  done
+  require_user_name "$u"
+  kv_exists "acct:$u" && die "账户 $u 已存在（改口令用 passwd，重置用 reset）"
+  PW="$(gen_pw "$len")"
+  [ -n "$PW" ] || die "随机口令生成失败"
+  local rec f
+  rec="$(make_record "$u" "$role" "$must" 1)" || die "生成记录失败"
+  f="$(mktemp)"; printf '%s' "$rec" > "$f"; chmod 600 "$f"
+  kv_put_file "acct:$u" "$f"; rm -f "$f"
+  printf '已创建账户 %s（角色 %s%s，随机口令 %s 位）\n' "$u" "$role" \
+    "$([ "$must" = 1 ] && printf '，首次登录须改密' || true)" "${#PW}"
+  store_plain "$u"
+  printf '看口令（你自己看，别粘进聊天）：cat %s/web-accounts-%s.txt\n' "$KEYS_DIR" "$u"
+  unset PW
+}
+
+cmd_reset() {  # 重置为新的随机口令（强制首登改密 + 会话世代 +1）
+  [ $# -ge 1 ] || die "reset 需要用户名"
+  local u; u="$(lower "$1")"; shift
+  local len=18
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --len) shift; [ -n "${1:-}" ] || die "--len 需要数字"; len="$1" ;;
+      --len=*) len="${1#--len=}" ;;
+      *) die "未知参数：$1" ;;
+    esac
+    shift
+  done
+  kv_exists "acct:$u" || die "账户 $u 不存在"
+  local cur se role
+  cur="$(kv_get "acct:$u")"
+  se="$(field_of "$cur" se)"; se=$(( ${se:-0} + 1 ))
+  role="$(field_of "$cur" role)"
+  PW="$(gen_pw "$len")"
+  [ -n "$PW" ] || die "随机口令生成失败"
+  local rec f
+  rec="$(make_record "$u" "$role" 1 "$se")" || die "生成记录失败"
+  f="$(mktemp)"; printf '%s' "$rec" > "$f"; chmod 600 "$f"
+  kv_put_file "acct:$u" "$f"; rm -f "$f"
+  printf '已重置 %s 的口令（随机 %s 位，首次登录须改密；会话世代 → %s，旧 cookie 全部失效）\n' "$u" "${#PW}" "$se"
+  store_plain "$u"
+  printf '看口令（你自己看）：cat %s/web-accounts-%s.txt\n' "$KEYS_DIR" "$u"
+  unset PW
+}
+
+cmd_verify() {  # 真实登录探测：值经 CRED_VALUE 环境变量、输出被遮蔽，只报 HTTP 状态
+  local u; u="$(lower "${1:-}")"
+  [ -n "$u" ] || die "verify 需要用户名"
+  kv_exists "acct:$u" || die "账户 $u 不存在"
+  local svc="keys/web-accounts-$u.txt"
+  bash "$CRED_KEYCHAIN" has "$svc" >/dev/null 2>&1 || die "钥匙串里没有 $svc（先 reset $u 重建双存）"
+  printf '真实登录探测：%s 账户 %s\n' "$GATEWAY_BASE" "$u"
+  GATEWAY_USER="$u" GATEWAY_BASE="$GATEWAY_BASE" bash "$CRED_KEYCHAIN" run "$svc" -- bash -c '
+    out="$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" -X POST "$GATEWAY_BASE/login" \
+      -H "Content-Type: application/x-www-form-urlencoded" -H "Origin: $GATEWAY_BASE" \
+      --data-urlencode "username=$GATEWAY_USER" --data-urlencode "password=$CRED_VALUE")"
+    code="${out%% *}"; loc="${out#* }"
+    case "$code" in
+      302) printf "  ✓ 登录成功（302 → %s）\n" "$loc" ;;
+      401) printf "  ✗ 口令不匹配（401）—— 双存里的口令与该账户的哈希不一致，用 reset 重建\n" ;;
+      429) printf "  ! 触发登录限速（429），等 15 分钟再试\n" ;;
+      *)   printf "  ? 意外响应：%s\n" "$out" ;;
+    esac'
+}
+
 cmd_selftest() {
   local ok=0 fail=0
   check() { if [ "$2" = "$3" ]; then printf '  ✓ %s\n' "$1"; ok=$((ok+1)); else printf '  ✗ %s（期望 %s，得到 %s）\n' "$1" "$3" "$2"; fail=$((fail+1)); fi; }
@@ -252,6 +342,9 @@ print(base64.urlsafe_b64encode(h).decode().rstrip("="))')"
 cmd="$1"; shift
 case "$cmd" in
   add)      cmd_add "$@" ;;
+  new)      cmd_new "$@" ;;
+  reset)    cmd_reset "$@" ;;
+  verify)   cmd_verify "$@" ;;
   passwd)   cmd_passwd "$@" ;;
   list)     cmd_list "$@" ;;
   disable)  cmd_toggle "${1:-}" disable ;;
