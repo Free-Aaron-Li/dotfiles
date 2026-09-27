@@ -1,5 +1,8 @@
 /**
- * ECAS Gateway —— 把 ubuntu 上的 ECAS「浓度计实时监测」页面经 Cloudflare Workers VPC 暴露给访客。
+ * data-monitor 网页网关（Worker 名 `gateway`）—— 把 ubuntu 上的内网页面经 Cloudflare Workers VPC 暴露给访客。
+ * 入口：https://gateway.data-monitor.workers.dev （账号 workers.dev 子域 = data-monitor，2026-09-27 先生设）
+ * 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ 本 Worker 不叫 ecas-gateway；
+ *       当前在 `/` 挂载 ECAS「浓度计实时监测」页面，后续新增网页按路径追加白名单（或另建 `<页名>.data-monitor.workers.dev`）。
  *
  * 职责只有两件：
  *   ① 严格的 路径 + 方法 白名单（访客只能碰这个应用自己的静态资源与 API）；

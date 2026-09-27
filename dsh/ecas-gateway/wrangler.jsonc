@@ -1,8 +1,11 @@
 {
-  // ECAS Gateway —— 访客入口 Worker（路径白名单 + VPC Service 中继）
+  // 访客入口 Worker（路径白名单 + VPC Service 中继）
+  // 入口：https://gateway.data-monitor.workers.dev （账号 workers.dev 子域 = data-monitor，2026-09-27 先生设）
+  // 命名：ECAS 本体是 Qt 程序系统，网页层另用主名 ⇒ Worker 名 `gateway`（不再带 ecas- 前缀）；
+  //       后续新增网页挂在本网关的路径下，或各自建 `<页名>.data-monitor.workers.dev`。
   // 部署：cd ~/.files/dsh/ecas-gateway && npx wrangler deploy
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ecas-gateway",
+  "name": "gateway",
   "main": "src/worker.js",
   "compatibility_date": "2026-09-01",
   "workers_dev": true,
