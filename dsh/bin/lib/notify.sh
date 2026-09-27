@@ -49,7 +49,7 @@ is_night() {
   local h; h=$(date +%H); h="${h#0}"; [ -z "$h" ] && h=0
   [ "$h" -ge 23 ] || [ "$h" -lt 7 ]
 }
-# ---- 人格判定：显式 --persona 优先；钱相关→账房，告警以上→黑武士，其余→安娜 ----
+# ---- 人格判定：显式 --persona 优先；钱相关→账房（守拙），告警以上→Darth Vader，其余→Anna ----
 pick_persona() { # level component title
   case "$1 $2 $3" in
     *cost*|*token-cap*|*cloud*|*budget*|*spend*|*费用*|*花费*|*预算*|*云端*|*¥*) echo finance ;;
@@ -218,5 +218,5 @@ esac
 log_event "$level" "$component" "$persona" "$title" "$msg" "$h" "$delivered" "$deduped" "$muted" \
   "$points" "$cause" "$advice" "$detail" "$steps"
 # 事件已落盘，此时开详情窗才能读到本条（权限被拒时的替代通道）
-[ "$want_detail" = "true" ] && /usr/bin/open -n -a "$NOTIFY_APP" --args show --hash "$h" >/dev/null 2>&1
+[ "$want_detail" = "true" ] && { pkill -f 'KagemushaNotify show' 2>/dev/null; /usr/bin/open -n -a "$NOTIFY_APP" --args show --hash "$h" >/dev/null 2>&1; }
 exit 0

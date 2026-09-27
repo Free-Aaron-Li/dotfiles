@@ -82,7 +82,7 @@ func authStatusString(_ timeout: Double = 3.0) -> String {
 }
 
 let EMOJI: [String: String] = ["anna": "👩", "kagemusha": "🥷", "finance": "💰"]
-let WHO: [String: String] = ["anna": "安娜", "kagemusha": "黑武士", "finance": "守拙（账房 · 预算拦截）"]
+let WHO: [String: String] = ["anna": "Anna", "kagemusha": "Darth Vader", "finance": "守拙（账房 · 预算拦截）"]
 let LEVEL: [String: String] = ["info": "🌿 信息", "progress": "⏳ 进度",
                                "warn": "⚠️ 警告", "alert": "🔔 告警", "critical": "🚨 严重"]
 
@@ -283,7 +283,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     func doAlert() {
         let persona = opts["persona"] ?? "kagemusha"
         let a = NSAlert()
-        a.messageText = "\(EMOJI[persona] ?? "") \(opts["title"] ?? "黑武士")"
+        a.messageText = "\(EMOJI[persona] ?? "") \(WHO[persona] ?? "通知") · \(opts["title"] ?? "通知")"
         var info = opts["body"] ?? ""
         if let adv = opts["advice"], !adv.isEmpty { info += "\n\n🛠️ 建议" + adv }
         a.informativeText = info
@@ -292,7 +292,9 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         a.addButton(withTitle: "查看详情")
         let t = Double(opts["timeout"] ?? "0") ?? 0
         if t > 0 {
-            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in
+            // 必须用 asyncAfter：模态会话运行在 modalPanel runloop mode 下，
+            // default-mode 的 Timer 在 runModal() 期间不会触发（超时失效）。
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) {
                 a.window.orderOut(nil)
                 NSApp.abortModal()
             }
@@ -316,7 +318,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
         curHash = h
         let persona = (e["persona"] as? String) ?? "anna"
-        present(title: "\(EMOJI[persona] ?? "") 黑武士告警 · 详情",
+        present(title: "\(EMOJI[persona] ?? "") \(WHO[persona] ?? "通知") · 详情",
                 body: detailText(e),
                 buttons: [("确认此条", #selector(ackNow)),
                           ("复制全文", #selector(copyAll)),
@@ -429,7 +431,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                                              ("确认全部", #selector(ackAll))]
         if !curHash.isEmpty { buttons.append(("返回详情", #selector(backDetail))) }
         buttons.append(("关闭", #selector(closeWin)))
-        present(title: "📜 黑武士 · 事件流", body: eventsText(n), buttons: buttons)
+        present(title: "📜 通知事件流", body: eventsText(n), buttons: buttons)
     }
     @objc func refreshList() { presentList() }
     @objc func backDetail() { if !curHash.isEmpty { showDetail(curHash) } }
