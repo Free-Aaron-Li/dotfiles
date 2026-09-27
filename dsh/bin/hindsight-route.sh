@@ -31,7 +31,9 @@ CAP_RELEASE_TEMP="${LAPTOP_CAP_RELEASE_TEMP:-75}"
 CAP_AFTER_SECS="${LAPTOP_CAP_AFTER_SECS:-1800}"
 CAP_RELEASE_TICKS="${LAPTOP_CAP_RELEASE_TICKS:-2}"
 CAP_LADDER="900 780 660 560"
-CAP_RECOOL_SECS="${LAPTOP_CAP_RECOOL_SECS:-600}"   # ★ 先生 2026-09-27「按照建议行事」：解锁后的冷却观察窗(10min)
+CAP_RECOOL_SECS="${LAPTOP_CAP_RECOOL_SECS:-1200}"  # ★ 先生 2026-09-27「按照建议行事」：解锁后的冷却观察窗(20min)
+                                                   #   600→1200s：10min 窗口下「解锁↔回档」几分钟就一轮，
+                                                   #   事件流被反复横跳刷屏（实测 15:57→16:03 两轮）
                                                    #   窗口内若又升到 ≥CAP_TRIGGER_TEMP ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
@@ -267,6 +269,7 @@ cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
 
 laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
   local up="${1:-0}" gaming="${2:-0}" now tmp hot step cool ss held sheld mhz nstep recool recstep
+  local recap_mhz recap_at quiet_again
   [ "${LAPTOP_TEMP_CAP_ENABLE:-1}" = "1" ] || return 0
   [ "$up" = "1" ] || return 0
   if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频
@@ -279,6 +282,8 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
   now=$(laptop_now)
   hot=$(cap_state_get hot_since); step=$(cap_state_get step); cool=$(cap_state_get cool_ticks); ss=$(cap_state_get step_since)
   recool=$(cap_state_get recool_until); recstep=$(cap_state_get recool_step)
+  recap_mhz=$(cap_state_get recool_notify_mhz); recap_at=$(cap_state_get recool_notify_at)
+  case "${recap_at:-x}" in ''|*[!0-9]*) recap_at="" ;; esac   # 上次「窗口内回档」播报的档位/时间
   case "${recstep:-x}" in ''|*[!0-4]*) recstep=0 ;; esac
   case "${recool:-x}" in ''|*[!0-9]*) recool="" ;; esac
   [ -n "$recool" ] && [ "$recool" -le "$now" ] && recool=""   # 观察窗已过 ⇒ 回到常规则（重新连续 30 分钟）
@@ -295,11 +300,20 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
            mhz=$(cap_ladder_mhz "$recstep")
            if cap_apply "$mhz"; then
               step=$recstep; ss=$now; recool=""
-              log "温度限频：冷却观察窗内又升到 ${tmp}℃ ≥${CAP_TRIGGER_TEMP}℃ ⇒ 直接回到 ${mhz}MHz（不再等 ${CAP_AFTER_SECS}s）"
-              nlog info "冷却观察窗内再次升温 → 已恢复限频 ${mhz}MHz" "解锁后 ${CAP_RECOOL_SECS}s 观察窗内 GPU 又升到 ${tmp}℃，直接回到刚解锁的档次" \
-                 --persona anna --points "上限 ${mhz}MHz；观察窗 ${CAP_RECOOL_SECS}s（先生 2026-09-27 批准）" \
-                 --cause "解锁后本地推理立刻满速发热，温度很快回升" \
-                 --advice "若这种来回仍嫌吵，可调大 LAPTOP_CAP_RECOOL_SECS 或把恢复线降到 70℃"
+              # 先生 2026-09-27「反复横跳」⇒ 同一档位在观察窗内的重复回档只记日志、不再重复播报
+              quiet_again=0
+              if [ "${recap_mhz:-}" = "$mhz" ] && [ -n "${recap_at:-}" ] \
+                 && [ $(( now - recap_at )) -lt "$CAP_RECOOL_SECS" ]; then quiet_again=1; fi
+              if [ "$quiet_again" = "1" ]; then
+                 log "温度限频：冷却观察窗内又升到 ${tmp}℃ ≥${CAP_TRIGGER_TEMP}℃ ⇒ 直接回到 ${mhz}MHz（与上一轮同档，${CAP_RECOOL_SECS}s 内不重复播报、只记日志）"
+              else
+                 recap_mhz=$mhz; recap_at=$now
+                 log "温度限频：冷却观察窗内又升到 ${tmp}℃ ≥${CAP_TRIGGER_TEMP}℃ ⇒ 直接回到 ${mhz}MHz（不再等 ${CAP_AFTER_SECS}s）"
+                 nlog info "冷却观察窗内再次升温 → 已恢复限频 ${mhz}MHz" "解锁后 ${CAP_RECOOL_SECS}s 观察窗内 GPU 又升到 ${tmp}℃，直接回到刚解锁的档次" \
+                    --persona anna --points "上限 ${mhz}MHz；观察窗 ${CAP_RECOOL_SECS}s（先生 2026-09-27 批准，600→1200s）" \
+                    --cause "解锁后本地推理立刻满速发热，温度很快回升" \
+                    --advice "同一档在观察窗内重复回档只记日志、不重复播报；若仍嫌吵可再调 LAPTOP_CAP_RECOOL_SECS 或降恢复线"
+              fi
            fi
         fi
         if [ "$step" = "0" ] && [ "$held" -ge "$CAP_AFTER_SECS" ]; then
@@ -361,7 +375,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
         cool=0
      fi
   fi
-  cap_state_set "hot_since=${hot:-}" "step=$step" "cool_ticks=$cool" "step_since=${ss:-}" "last_temp=$tmp" "recool_until=${recool:-}" "recool_step=$recstep"
+  cap_state_set "hot_since=${hot:-}" "step=$step" "cool_ticks=$cool" "step_since=${ss:-}" "last_temp=$tmp" "recool_until=${recool:-}" "recool_step=$recstep" "recool_notify_mhz=${recap_mhz:-}" "recool_notify_at=${recap_at:-}"
 }
 # ★ 限频粘性看门狗（2026-09-27 实测发现）：官方控制中心/显卡驱动事件会**静默撤销** -lgc，
 #   标记文件仍在 ⇒ route.sh 以为已限频、实际 SM 跑在 2250MHz/93W/86℃（等于降噪失效）。

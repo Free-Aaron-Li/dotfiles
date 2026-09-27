@@ -5,7 +5,8 @@
 #     ⇒ GPU ≥76℃ **连续** 30 分钟 ⇒ 降一档（900→780→660→560，每再连续 30 分钟降一档）
 #     ⇒ ≤75℃ 连续 2 拍 ⇒ 升回；阶梯回到 900 后窗口外才 -rgc 完全解锁（窗口内只回到安静档 900MHz）
 #     ⇒ 温度掉到 76℃ 以下 ⇒「连续」计时清零；游戏模式一律不限频
-#     ⇒ ★ 冷却观察窗（先生 2026-09-27 批准）：解锁后 CAP_RECOOL_SECS(600s) 内若又升到 ≥76℃
+#     ⇒ ★ 冷却观察窗（先生 2026-09-27 批准）：解锁后 CAP_RECOOL_SECS 内若又升到 ≥76℃
+#        （实现默认 600→1200s；本套测试**固定 600** 以保住 T9–T11 的时间轴，另单独校验默认值字面量）
 #        ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）；窗口过期则回到常规则
 #
 # 手法：把 hindsight-route.sh 的函数区（主流程 `case "$MODE" in` 之前）抽到临时文件 source 进来，
@@ -40,6 +41,8 @@ export HOME="$HOME_T"
 export LAPTOP_CAP_STATE="$HOME_T/.dsh/laptop-temp-cap-state"
 export LAPTOP_CAP_MARK="$HOME_T/.dsh/laptop-temp-capped"
 export PATH="$TMP/bin:$PATH"
+export LAPTOP_CAP_RECOOL_SECS=600   # 固定 600：T9–T11 的时间轴按 10min 观察窗设计（默认值另有校验）
+RECOOL="$LAPTOP_CAP_RECOOL_SECS"
 RLOG="$HOME_T/.dsh/hindsight-route.log"
 
 PASS=0; FAIL=0
@@ -147,7 +150,7 @@ tick 80 1000; tick 80 2800            # 连续 30 分钟 ⇒ 限 900
 chk "先限到 900" "$(marker)" "900"
 tick 74 3000; tick 74 3060            # ≤75℃ 连续 2 拍（窗口外）⇒ 完全解锁
 chk "已完全解锁" "$(marker)" "none"
-chk "观察窗到期 = 3060+600" "$(stget recool_until)" "3660"
+chk "观察窗到期 = 3060+${RECOOL}" "$(stget recool_until)" "$((3060+RECOOL))"
 chk "观察窗回档档位 = 1" "$(stget recool_step)" "1"
 tick 79 3200                          # 观察窗内（3200 < 3660）又升到 79℃
 chk "窗口内立刻回到 900（不等 30 分钟）" "$(marker)" "900"
@@ -161,7 +164,7 @@ say "T10 观察窗过期 ⇒ 重新连续 30 分钟才算"
 reset_all
 tick 80 50000; tick 80 51800          # 限 900
 tick 74 52000; tick 74 52100          # 解锁 ⇒ 观察窗至 52700
-chk "观察窗到期 = 52700" "$(stget recool_until)" "52700"
+chk "观察窗到期 = 52100+${RECOOL}" "$(stget recool_until)" "$((52100+RECOOL))"
 tick 79 52800                         # 已过期 ⇒ 不得立刻回档
 chk "过期后不立刻回档" "$(marker)" "none"
 chk "过期后观察窗键清空" "$(stget recool_until)" ""
@@ -173,11 +176,26 @@ say "T11 游戏模式清掉观察窗"
 reset_all
 tick 80 60000; tick 80 61800
 tick 74 62000; tick 74 62100          # 解锁 ⇒ 观察窗至 62700
-chk "观察窗已开" "$(stget recool_until)" "62700"
+chk "观察窗已开 = 62100+${RECOOL}" "$(stget recool_until)" "$((62100+RECOOL))"
 tick 90 62200 1                       # 先生开游戏
 chk "游戏 ⇒ 状态文件清空（观察窗一并失效）" "$([ -f "$LAPTOP_CAP_STATE" ] && echo exists || echo gone)" "gone"
 tick 79 62300                         # 退出游戏后又升温：没有观察窗 ⇒ 需重新等 30 分钟
 chk "观察窗失效后不立刻回档" "$(marker)" "none"
+
+# ---------- T12：同档重复回档只记日志、不再重复播报（先生 2026-09-27「反复横跳」） ----------
+say "T12 窗口内同档重复回档 ⇒ 不重复播报"
+reset_all
+tick 80 100000; tick 80 101800        # 连续 30 分钟 ⇒ 限 900
+tick 74 102000; tick 74 102100        # 解锁 ⇒ 开观察窗
+tick 79 102200                        # 第一次窗口内回档 ⇒ 播报，并记下档位/时间
+chk "首次回档已播报（记档位 900）" "$(stget recool_notify_mhz)" "900"
+chk "首次回档已播报（记时间 102200）" "$(stget recool_notify_at)" "102200"
+tick 74 102400; tick 74 102500        # 又降温解锁 ⇒ 重开观察窗
+chk "二次解锁重开观察窗" "$(stget recool_until)" "$((102500+RECOOL))"
+tick 79 102600                        # 距上次播报仅 400s(<${RECOOL}) 且同档 ⇒ 只记日志
+chk "同档重复回档只记日志" "$(linlog '与上一轮同档')" "1"
+chk "重复回档不刷新播报时间戳" "$(stget recool_notify_at)" "102200"
+chk "实现默认观察窗 = 1200s" "$(grep -c 'LAPTOP_CAP_RECOOL_SECS:-1200' "$ROUTE")" "1"
 
 echo
 echo "== 结果：通过 $PASS / 失败 $FAIL =="
