@@ -57,7 +57,8 @@
 
 | 命令 | 作用 |
 |---|---|
-| `dp-start` / `dp-stop` / `dp-status` | launchd 托管 dsh web 的 起/停/查 |
+| `dp-start` / `dp-stop` / `dp-status` / `dp-restart` | launchd 托管 dsh web 的 起/停/查/重启 |
+| ⚠️ 安全约束 | **严禁在 DSH 会话内跑 `dp-*`**：`DSH_WEB_LABEL` 为空时 `launchctl bootout gui/$(id -u)/` 会卸载整个 GUI 登录域（2026-09-28 两次注销事故，审计 #358）。`_dp_guard()` 硬校验标签必须 `com.user.*`、端口必须数字，并拒绝在 DSH 宿主进程内执行（`DP_ALLOW_IN_DSH=1` 才放行）；`launchctl print "gui/501/"` 空标签**返回成功** ⇒ 只靠 print 拦不住。离线回归 `~/.files/dsh/tests/dp-offline-test.sh`（假 launchctl 垫片对域级参数一律 exit 1）**17/0**。真机停启请在先生的 Ghostty 终端执行。 |
 | `dp-update` / `dp-update --auto` / `dp-update --check` | 插件更新：交互 / 全自动 / 只检测 |
 | `fwd-start` / `fwd-stop` | easytier 转发器手动起停 |
 
