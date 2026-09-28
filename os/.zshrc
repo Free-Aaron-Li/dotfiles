@@ -372,8 +372,48 @@ DSH_VENV_PATH="$HOME/env/.venv"   # 例如 /Users/lijc/env/.venv
 # 包装:  ~/.local/bin/dsh-web.sh（日志 /tmp/dsh-web.log）
 DSH_WEB_LABEL="com.user.dsh-web"
 DSH_WEB_PLIST="$HOME/Library/LaunchAgents/com.user.dsh-web.plist"
+DSH_WEB_PORT="${DSH_WEB_PORT:-3080}"   # 便于离线自测（测试可用别的端口）
+
+# 2026-09-28 止血守卫（必读，勿删）：
+#   标签为空/异常时，`launchctl bootout "gui/$uid/"` 会退化成**卸载整个 GUI 登录域**
+#   ⇒ macOS 立刻注销当前账户。已两次实证（15:55:05 / 15:59:13，launchd 日志
+#   "bootout initiated by …" + "slaying domain"，发起链是 DSH 工具调用的 bash→zsh）。
+#   另一个坑：`launchctl print "gui/$uid/"`（空标签）**会返回成功**（打印的是域本身），
+#   所以「先 print 判断再 bootout」的老守卫根本拦不住。任何 launchctl 之前必须先过 _dp_guard。
+#   兜底：DP_ALLOW_IN_DSH=1 才允许在 DSH 宿主进程内执行（默认拒绝，防再次误杀宿主）。
+function _dp_guard() {
+    local uid=$(id -u) p cmd n=0
+    if [[ -z "$uid" || "$uid" != <-> ]]; then
+        echo "❌ dp: id -u 异常（'$uid'），拒绝执行"; return 1
+    fi
+    case "$DSH_WEB_LABEL" in
+        com.user.*) ;;
+        *)
+            echo "❌ dp: DSH_WEB_LABEL 非法（'$DSH_WEB_LABEL'）——空标签会卸载整个 GUI 域，拒绝执行"
+            return 1 ;;
+    esac
+    if [[ -z "$DSH_WEB_PORT" || "$DSH_WEB_PORT" != <-> ]]; then
+        echo "❌ dp: DSH_WEB_PORT 非法（'$DSH_WEB_PORT'），拒绝执行"; return 1
+    fi
+    if [[ "${DP_ALLOW_IN_DSH:-0}" != "1" ]]; then
+        p=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')
+        while [[ -n "$p" && "$p" != "1" && "$p" != "0" ]]; do
+            cmd=$(ps -o command= -p "$p" 2>/dev/null)
+            case "$cmd" in
+                *bin/dsh*|*"/dsh web"*)
+                    echo "❌ dp: 检测到在 DSH 宿主进程内执行（祖先 PID $p）——拒绝，防误杀宿主/域级事故"
+                    echo "   如确需，请设 DP_ALLOW_IN_DSH=1 后再执行。"
+                    return 1 ;;
+            esac
+            n=$((n+1)); [[ $n -gt 20 ]] && break
+            p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+        done
+    fi
+    return 0
+}
 
 function dp-start() {
+    _dp_guard || return 1
     # 若旧式 PID 文件残留（迁移前），清理掉
     [[ -f "$HOME/.dsh-web.pid" ]] && rm -f "$HOME/.dsh-web.pid"
     if launchctl print "gui/$(id -u)/$DSH_WEB_LABEL" >/dev/null 2>&1; then
@@ -389,30 +429,80 @@ function dp-start() {
     dp-status
 }
 
+# 2026-09-28 修（先生报「dp-stop 未完全关闭端口」）：
+#   旧实现在 bootout 之后立刻 kill -9 残留监听者 —— bootout 只是发 SIGTERM，
+#   dsh 还在收尾（配置管理器事务提交/释放环境锁），抢杀会把事务打成中间态 ⇒
+#   残留死锁 + 下次启动进 SAFE MODE（read-only host，destructive 全被阻断）。
+#   现在改为：bootout → 优雅等 20s → 仍不退才 TERM → 再等 5s → 万不得已才 KILL，
+#   最后**验证端口真释放**才报成功（失败返回 1）。
 function dp-stop() {
-    if launchctl print "gui/$(id -u)/$DSH_WEB_LABEL" >/dev/null 2>&1; then
+    _dp_guard || return 1
+    local uid=$(id -u) port="$DSH_WEB_PORT" pids i orphans
+    # 1) launchd 侧卸载：必须真 bootout，否则 KeepAlive 会把进程再拉起来
+    if launchctl print "gui/$uid/$DSH_WEB_LABEL" >/dev/null 2>&1; then
         echo "🛑 卸载 launchd 托管 (bootout) dsh web..."
-        launchctl bootout "gui/$(id -u)/$DSH_WEB_LABEL" 2>/dev/null \
-            || launchctl disable "gui/$(id -u)/$DSH_WEB_LABEL"
-        # 保险：补杀残留的 dsh/node 监听 3080 进程
-        local leftovers=$(lsof -tiTCP:3080 -sTCP:LISTEN 2>/dev/null)
-        if [[ -n "$leftovers" ]]; then
-            echo "  补杀残留进程: $leftovers"
-            kill -9 $leftovers 2>/dev/null
+        launchctl bootout "gui/$uid/$DSH_WEB_LABEL" 2>&1 | sed 's/^/   /'
+        if launchctl print "gui/$uid/$DSH_WEB_LABEL" >/dev/null 2>&1; then
+            echo "  仍在托管，补发 launchctl kill SIGTERM…"
+            launchctl kill SIGTERM "gui/$uid/$DSH_WEB_LABEL" 2>/dev/null
         fi
-        echo "✅ 已停止"
     else
-        echo "⚠️  launchd 未托管 dsh web（可能未启动）"
+        echo "ℹ️  launchd 未托管 dsh web（或已卸载），直接清理端口 $port"
     fi
+    # 2) 优雅等待（最多 20s）：让 dsh 提交/回滚事务、释放 config-manager 环境锁
+    pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null)
+    for i in {1..20}; do
+        [[ -z "$pids" ]] && break
+        sleep 1
+        pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null)
+    done
+    # 3) 还没退 ⇒ TERM，再等 5s
+    if [[ -n "$pids" ]]; then
+        echo "  ⚠️ 20s 未退出，发送 TERM: $(echo $pids | tr '\n' ' ')"
+        kill $pids 2>/dev/null
+        for i in {1..5}; do
+            sleep 1
+            pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null)
+            [[ -z "$pids" ]] && break
+        done
+    fi
+    # 4) 万不得已才 KILL（可能留下 config-manager 残留锁 ⇒ 事后 dsh-config-manager recover-stale-lock）
+    if [[ -n "$pids" ]]; then
+        echo "  ❌ 仍不退，强制 KILL: $(echo $pids | tr '\n' ' ')（可能留下残留锁）"
+        kill -9 $pids 2>/dev/null
+        sleep 1
+    fi
+    # 5) 清掉未监听但仍在的孤儿 dsh web 进程（手工启动失败卡住的那些）
+    orphans=$(pgrep -f "${DP_ORPHAN_PATTERN:-bin/dsh web}" 2>/dev/null)
+    if [[ -n "$orphans" ]]; then
+        echo "  清理孤儿 dsh web 进程: $(echo $orphans | tr '\n' ' ')"
+        kill $orphans 2>/dev/null
+        sleep 1
+    fi
+    # 6) 验证：端口真释放才算停成功
+    pids=$(lsof -tiTCP:$port -sTCP:LISTEN 2>/dev/null)
+    if [[ -z "$pids" ]]; then
+        echo "✅ 已停止（端口 $port 已释放）"
+        return 0
+    fi
+    echo "❌ 停止失败：端口 $port 仍被占用（PID: $(echo $pids | tr '\n' ' ')）"
+    return 1
 }
 
 function dp-status() {
+    _dp_guard || return 1
     if launchctl print "gui/$(id -u)/$DSH_WEB_LABEL" >/dev/null 2>&1; then
         local pid=$(launchctl print "gui/$(id -u)/$DSH_WEB_LABEL" 2>/dev/null | awk '/pid =/{print $3; exit}')
         echo "✅ dsh web 由 launchd 托管中 (PID: ${pid:-?})，日志: /tmp/dsh-web.log"
     else
         echo "❌ dsh web 未托管运行 —— 执行 dp-start"
     fi
+}
+
+function dp-restart() {
+    _dp_guard || return 1
+    dp-stop || echo "⚠️  停得不干净，仍继续重启…"
+    dp-start
 }
 
 ##########################################################
