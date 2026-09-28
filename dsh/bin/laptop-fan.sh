@@ -29,7 +29,7 @@ log(){ echo "[$(date '+%F %T')] [fan:$CMD] $*" >> "$LOG"; }
 nlog(){ local N="$HOME/.files/dsh/bin/lib/notify.sh"; [ -x "$N" ] || return 0
   local lvl="$1" ttl="$2" msg="$3"; shift 3
   "$N" "$lvl" "$ttl" "$msg" --component laptop-fan "$@" >/dev/null 2>&1 || true; }
-ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
+ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null | tr -d '\r'; }  # Windows ssh 输出 CRLF，去掉 CR（#343 同类）
 
 task_exists(){ ssh_l "schtasks /Query /TN $TASK >nul 2>&1"; }
 proc_running(){ ssh_l 'tasklist /FI "IMAGENAME eq FanPolicy.exe" /NH' | grep -qi 'FanPolicy.exe'; }
