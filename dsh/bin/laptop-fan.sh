@@ -77,6 +77,32 @@ EOF
   push_policy "$tmp"; local rc=$?; rm -f "$tmp"; return $rc
 }
 
+
+# ★ 先生 2026-09-28「可以」：顺手清残留 Turbo 位（0x751 的 0x10）。
+#   现场实测（`FanSlider.exe --read 751`；注：--read 只写应用目录 selftest.log，不走 stdout，
+#   要再 findstr 取回）：--boost on ⇒ 0x751=0x50(80)；--boost off ⇒ 0x751=0x10(16)
+#   —— 上游只清了 0x40，**Turbo 授予位 0x10 残留**（这就是交还后反而更吵的原因）；--restore ⇒ 0x751=0x00。
+FS_CLI='"D:\tool\Open-Mechrevo-FanSlider\bin\Release\net8.0-windows\FanSlider.exe"'
+FS_SLOT='D:\tool\Open-Mechrevo-FanSlider\bin\Release\net8.0-windows\selftest.log'
+read_751(){
+  ssh_l "$FS_CLI --read 751" >/dev/null 2>&1
+  ssh_l "findstr 0x751 $FS_SLOT" | tail -1 | sed -n 's/.*0x751 *= *\(0x[0-9A-Fa-f]*\).*/\1/p'
+}
+clear_leftover_turbo(){   # 仅在守护进程不在时由调用点触发
+  proc_running && return 0
+  local v; v=$(read_751)
+  case "${v:-x}" in
+    0x*) ;;
+    *) log "残留 Turbo 位检查跳过：读不到 0x751（$v）"; return 0 ;;
+  esac
+  if [ $(( v & 16 )) -ne 0 ]; then
+    ssh_l "$FS_CLI --restore" >/dev/null 2>&1
+    log "0x751=$v 残留 Turbo 位 0x10 ⇒ 已用上游 --restore 清零（先生 2026-09-28「可以」）"
+  else
+    log "0x751=$v 无残留 Turbo 位"
+  fi
+}
+
 case "$CMD" in
 quiet)
   cs="${2:-0.6}"; gs="${3:-0.6}"; md="${4:-25}"
@@ -95,6 +121,7 @@ boost)
     if [ "$sub" = "on" ]; then ssh_l '"D:\tool\Open-Mechrevo-FanSlider\bin\Release\net8.0-windows\FanSlider.exe" --boost on' >/dev/null 2>&1
     else ssh_l '"D:\tool\Open-Mechrevo-FanSlider\bin\Release\net8.0-windows\FanSlider.exe" --boost off' >/dev/null 2>&1; fi
     log "守护进程未运行 ⇒ 用上游 CLI 直接 ${sub} FanBoost"
+    [ "$sub" = "off" ] && clear_leftover_turbo   # ★ 0x40 已清但 0x10 会残留 ⇒ 补一次 --restore
   else
     write_mode_policy "$([ "$sub" = on ] && echo boost || echo quiet)" && log "守护进程策略已切到 $sub"
   fi
@@ -125,6 +152,7 @@ auto)
     nlog warn "风扇策略已硬释放（守护进程曾卡死）" "优雅交还超时，已用 taskkill + 上游 --restore 交还 EC" --persona anna --cause "EC 句柄竞争导致守护进程主循环卡死（详见 fan-policy.log）" --advice "已请子代理给守护进程加 EC 超时与停滞看门狗"
     exit 0
   fi
+  clear_leftover_turbo   # ★ 交还后同样补清残留 Turbo 位（先生 2026-09-28「可以」）
   log "已交还 EC（OEM 曲线托管）"
   ;;
 restart)

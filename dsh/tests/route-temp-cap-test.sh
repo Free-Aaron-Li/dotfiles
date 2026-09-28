@@ -8,6 +8,9 @@
 #     ⇒ ★ 冷却观察窗（先生 2026-09-27 批准）：解锁后 CAP_RECOOL_SECS 内若又升到 ≥76℃
 #        （实现默认 600→1200s；本套测试**固定 600** 以保住 T9–T11 的时间轴，另单独校验默认值字面量）
 #        ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）；窗口过期则回到常规则
+#     ⇒ ★ 白天快速档（先生 2026-09-28「可以，白天本身环境温度就高」）：白天（不在安静窗口且未强制安静）
+#        ≥CAP_FAST_TEMP(83℃) **连续** CAP_FAST_AFTER_SECS(300s) ⇒ 不等 30 分钟直接降一档；夜里只走 30 分钟规则。
+#        tick 第 5 参 = 白天档，缺省 0（= 夜里语义）以保住 T1–T12 的时间轴；T13–T16 显式传 1 验证白天通道。
 #
 # 手法：把 hindsight-route.sh 的函数区（主流程 `case "$MODE" in` 之前）抽到临时文件 source 进来，
 #       PATH 前面塞一个假 ssh（读 FAKE_TEMP、把命令记入 FAKE_SSH_LOG），
@@ -57,12 +60,12 @@ rgc(){ local n; n=$(grep -c -- 'nvidia-smi -rgc' "$FAKE_SSH_LOG" 2>/dev/null); e
 linlog(){ local n; n=$(grep -c -- "$1" "$RLOG" 2>/dev/null); echo "${n:-0}"; }
 reset_all(){ rm -f "$LAPTOP_CAP_STATE" "$LAPTOP_CAP_MARK" "$HOME_T/.dsh/laptop-gpu-cap-mhz" "$HOME_T/.dsh/laptop-gpu-capped"; : > "$FAKE_SSH_LOG"; rm -f "$RLOG"; }
 # tick <温度> <now> [gaming=0] [窗口内=0]   —— 窗口/强制安静用覆盖函数固定，避免测试受真实时钟影响
-tick(){ local t="$1" n="$2" g="${3:-0}" w="${4:-0}"
+tick(){ local t="$1" n="$2" g="${3:-0}" w="${4:-0}" d="${5:-0}"
   ( export FAKE_TEMP="$t" LAPTOP_FAKE_NOW="$n" LAPTOP_TEMP_CAP_ENABLE=1
     source "$TMP/funcs.sh" >/dev/null 2>&1
     in_window(){ [ "$w" = "1" ]; }
     quiet_force_active(){ [ "$w" = "1" ]; }
-    laptop_temp_cap_tick 1 "$g" ) >/dev/null 2>&1; }
+    laptop_temp_cap_tick 1 "$g" "$d" ) >/dev/null 2>&1; }
 say(){ echo; echo "── $1"; }
 
 echo "== route.sh 温度限频回归（先生令：连续 30 分钟才降频 / ≤75℃ 才恢复）=="
@@ -196,6 +199,49 @@ tick 79 102600                        # 距上次播报仅 400s(<${RECOOL}) 且�
 chk "同档重复回档只记日志" "$(linlog '与上一轮同档')" "1"
 chk "重复回档不刷新播报时间戳" "$(stget recool_notify_at)" "102200"
 chk "实现默认观察窗 = 1200s" "$(grep -c 'LAPTOP_CAP_RECOOL_SECS:-1200' "$ROUTE")" "1"
+
+# ---------- T13：白天快速档（先生 2026-09-28「可以，白天本身环境温度就高」） ----------
+say "T13 白天 ≥83℃ 连续 5 分钟 ⇒ 不等 30 分钟直接降一档"
+reset_all
+tick 83 200000 0 0 1                       # 白天第一拍：只记连续起点
+chk "白天 83℃ 首拍不降档" "$(marker)" "none"
+tick 83 200299 0 0 1
+chk "白天 83℃ 连续 299s 不降档" "$(marker)" "none"
+tick 83 200300 0 0 1
+chk "白天 83℃ 连续 300s ⇒ 降一档（900MHz 安静档上限）" "$(marker)" "900"
+chk "白天快速档已下发 -lgc 900" "$(lgc 900)" "1"
+chk "白天快速档触发后清 fast_since" "$(stget fast_since)" ""
+chk "白天快速档日志已记" "$(linlog '白天快速档')" "1"
+chk "实现默认快速线 83℃" "$(grep -c 'LAPTOP_CAP_FAST_TEMP:-83' "$ROUTE")" "1"
+chk "实现默认快速时长 300s" "$(grep -c 'LAPTOP_CAP_FAST_AFTER_SECS:-300' "$ROUTE")" "1"
+
+# ---------- T14：白天不到快速线 ⇒ 仍按 30 分钟 ----------
+say "T14 白天 82℃（<83℃）⇒ 5 分钟不降，满 30 分钟才降"
+reset_all
+tick 82 300000 0 0 1; tick 82 300300 0 0 1
+chk "白天 82℃ 连续 300s 不降档" "$(marker)" "none"
+tick 82 301800 0 0 1
+chk "白天 82℃ 连续 1800s ⇒ 常规降档（900MHz）" "$(marker)" "900"
+
+# ---------- T15：夜里即使 85℃ 也不走快速档 ----------
+say "T15 夜里（安静窗口）85℃ 连续 10 分钟 ⇒ 不快速降档"
+reset_all
+tick 85 400000 0 1 0; tick 85 400600 0 1 0
+chk "夜里 85℃ 连续 600s 不降档" "$(marker)" "none"
+chk "夜里不记 fast_since" "$(stget fast_since)" ""
+
+# ---------- T16：白天快速计时被 83℃ 以下打断 ⇒ 重新连续 ----------
+say "T16 白天 83℃ 计时被 80℃ 打断 ⇒ 从新起点重新连续"
+reset_all
+tick 83 500000 0 0 1; tick 83 500200 0 0 1
+tick 80 500250 0 0 1                       # 掉到 83 以下（仍 ≥76 ⇒ hot 保持）⇒ fast 清零
+chk "打断后 fast_since 清空" "$(stget fast_since)" ""
+tick 83 500300 0 0 1
+tick 83 500599 0 0 1
+chk "打断后重新连续 299s 仍不降档" "$(marker)" "none"
+tick 83 500600 0 0 1
+chk "打断后重新连续 300s ⇒ 降档（900MHz）" "$(marker)" "900"
+
 
 echo
 echo "== 结果：通过 $PASS / 失败 $FAIL =="

@@ -35,6 +35,11 @@ CAP_RECOOL_SECS="${LAPTOP_CAP_RECOOL_SECS:-1200}"  # ★ 先生 2026-09-27「按
                                                    #   600→1200s：10min 窗口下「解锁↔回档」几分钟就一轮，
                                                    #   事件流被反复横跳刷屏（实测 15:57→16:03 两轮）
                                                    #   窗口内若又升到 ≥CAP_TRIGGER_TEMP ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）
+# ★ 先生 2026-09-28「可以，白天本身环境温度就高」：白天加一条快速通道
+#   ≥CAP_FAST_TEMP(83℃) **连续** CAP_FAST_AFTER_SECS(300s=5min) ⇒ 不等 CAP_AFTER_SECS(30min) 直接降一档；
+#   夜里（安静窗口内/强制安静）仍只走 30 分钟规则；恢复规则不变（≤75℃ 连续 2 拍）
+CAP_FAST_TEMP="${LAPTOP_CAP_FAST_TEMP:-83}"
+CAP_FAST_AFTER_SECS="${LAPTOP_CAP_FAST_AFTER_SECS:-300}"
 # 安静时段（2026-09-24 先生要求：游戏本挨着床，休息期间本地处理推迟到上班时间）
 #   文件格式：首行 "YYYY-MM-DD HH:MM"（本地时间）；窗口内：不拉起 + 若在跑则停机；到点自动解除
 QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
@@ -267,9 +272,9 @@ cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
   : > "$HOME/.dsh/laptop-gpu-capped"; echo "$mhz" > "$GPU_CAP_FILE"; echo "$mhz" > "$CAP_MARK"
   return 0; }
 
-laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
-  local up="${1:-0}" gaming="${2:-0}" now tmp hot step cool ss held sheld mhz nstep recool recstep
-  local recap_mhz recap_at quiet_again
+laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $3 = 白天档(0/1)
+  local up="${1:-0}" gaming="${2:-0}" day_tier="${3:-0}" now tmp hot step cool ss held sheld mhz nstep recool recstep
+  local recap_mhz recap_at quiet_again fast fastheld
   [ "${LAPTOP_TEMP_CAP_ENABLE:-1}" = "1" ] || return 0
   [ "$up" = "1" ] || return 0
   if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频
@@ -283,6 +288,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
   hot=$(cap_state_get hot_since); step=$(cap_state_get step); cool=$(cap_state_get cool_ticks); ss=$(cap_state_get step_since)
   recool=$(cap_state_get recool_until); recstep=$(cap_state_get recool_step)
   recap_mhz=$(cap_state_get recool_notify_mhz); recap_at=$(cap_state_get recool_notify_at)
+  fast=$(cap_state_get fast_since)   # ★ 白天快速档：连续 ≥CAP_FAST_TEMP 的起点
   case "${recap_at:-x}" in ''|*[!0-9]*) recap_at="" ;; esac   # 上次「窗口内回档」播报的档位/时间
   case "${recstep:-x}" in ''|*[!0-4]*) recstep=0 ;; esac
   case "${recool:-x}" in ''|*[!0-9]*) recool="" ;; esac
@@ -293,6 +299,14 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
      cool=0
      if [ -z "${hot:-}" ]; then hot=$now; ss=$now; fi   # 连续性重新开始 ⇒ 档次计时也从头算（先生令：连续 30 分钟）
      held=$(( now - hot ))
+     # ★ 白天快速档计时（先生 2026-09-28）：只在 step=0 的白天连续 ≥CAP_FAST_TEMP 时累计，否则清零
+     fastheld=0
+     if [ "$step" = "0" ] && [ "$day_tier" = "1" ] && [ "$tmp" -ge "$CAP_FAST_TEMP" ]; then
+        [ -z "${fast:-}" ] && fast=$now
+        fastheld=$(( now - fast ))
+     else
+        fast=""
+     fi
      if [ "$step" = "0" ]; then
         # ★ 冷却观察窗（先生 2026-09-27 批准）：刚解除限频后 CAP_RECOOL_SECS 内若又升到触发线
         #   ⇒ 立刻回到刚解锁的档次，不必重新等满 CAP_AFTER_SECS（避免满速/限频来回摆）
@@ -314,6 +328,18 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
                     --cause "解锁后本地推理立刻满速发热，温度很快回升" \
                     --advice "同一档在观察窗内重复回档只记日志、不重复播报；若仍嫌吵可再调 LAPTOP_CAP_RECOOL_SECS 或降恢复线"
               fi
+           fi
+        fi
+        # ★ 白天快速档（先生 2026-09-28 批准）：白天环境温度高，≥CAP_FAST_TEMP 连续 CAP_FAST_AFTER_SECS 就降一档
+        if [ "$step" = "0" ] && [ "$day_tier" = "1" ] && [ "$fastheld" -ge "$CAP_FAST_AFTER_SECS" ]; then
+           mhz=$(cap_ladder_mhz 1)
+           if cap_apply "$mhz"; then
+              step=1; ss=$now; fast=""
+              log "温度限频（白天快速档）：GPU ${tmp}℃ ≥${CAP_FAST_TEMP}℃ 已连续 ${fastheld}s（≥${CAP_FAST_AFTER_SECS}s）⇒ 降算力：上限 ${mhz}MHz"
+              nlog warn "白天高温 → 快速降频 ${mhz}MHz" "白天机箱环境温度高：GPU ${tmp}℃ ≥${CAP_FAST_TEMP}℃ 连续 ${fastheld}s ⇒ 不等 ${CAP_AFTER_SECS}s 直接降一档（先生 2026-09-28 批准）" \
+                 --persona anna --points "上限 900→${mhz}MHz（白天快速档：≥${CAP_FAST_TEMP}℃ 连续 ${CAP_FAST_AFTER_SECS}s；夜里仍 30 分钟）；恢复仍按 ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍" \
+                 --cause "白天环境温度高，官方 EC 表在满载下压不住（实测 79℃/137.6W/2640MHz/93%）" \
+                 --advice "吞吐降约 28%，换温度与噪音下降；降温后按原规则回升"
            fi
         fi
         if [ "$step" = "0" ] && [ "$held" -ge "$CAP_AFTER_SECS" ]; then
@@ -341,7 +367,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
         fi
      fi
   else
-     hot=""
+     hot=""; fast=""
      if [ "$tmp" -le "$CAP_RELEASE_TEMP" ]; then
         cool=$(( cool + 1 ))
         if [ "$step" -gt 0 ] && [ "$cool" -ge "$CAP_RELEASE_TICKS" ]; then
@@ -375,7 +401,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)
         cool=0
      fi
   fi
-  cap_state_set "hot_since=${hot:-}" "step=$step" "cool_ticks=$cool" "step_since=${ss:-}" "last_temp=$tmp" "recool_until=${recool:-}" "recool_step=$recstep" "recool_notify_mhz=${recap_mhz:-}" "recool_notify_at=${recap_at:-}"
+  cap_state_set "hot_since=${hot:-}" "step=$step" "cool_ticks=$cool" "step_since=${ss:-}" "last_temp=$tmp" "fast_since=${fast:-}" "recool_until=${recool:-}" "recool_step=$recstep" "recool_notify_mhz=${recap_mhz:-}" "recool_notify_at=${recap_at:-}"
 }
 # ★ 限频粘性看门狗（2026-09-27 实测发现）：官方控制中心/显卡驱动事件会**静默撤销** -lgc，
 #   标记文件仍在 ⇒ route.sh 以为已限频、实际 SM 跑在 2250MHz/93W/86℃（等于降噪失效）。
@@ -547,7 +573,9 @@ case "$MODE" in
      # ★ 限频粘性看门狗（任何分支之后都跑一次）：标记说「已限频」但实测 SM 很高 ⇒ 补锁
      laptop_clock_watchdog "$up"
      # ★ 2026-09-27 先生令：温度驱动降频（GPU ≥76℃ **连续** 30 分钟才降一档；≤75℃ 连续 2 拍才升回/解锁）
-     laptop_temp_cap_tick "$up" "$gaming"
+     # ★ 2026-09-28 先生「可以，白天本身环境温度就高」：白天（不在安静窗口且未强制安静）启用快速降档通道
+     day_tier=0; { in_window || quiet_force_active; } || day_tier=1
+     laptop_temp_cap_tick "$up" "$gaming" "$day_tier"
      # ★ 云端硬帽（2026-09-26 先生规则）：~/.dsh/hindsight-cloud-hardstop 存在 = daemon 因云端消费
      #   触顶被 hindsight-cloud-notice.sh 停掉；该标记只能由人工/agent 确认后删除，
      #   watch 绝不自动恢复（否则 60s 内就会重新烧钱）
