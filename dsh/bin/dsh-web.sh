@@ -10,6 +10,11 @@ export PATH="/Users/lijc/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/lo
 # 2026-09-18 修复：必须含 ~/.local/bin —— 否则 launchd 拉起的 dsh web 进程内找不到 memsearch/uvx 等用户级工具，
 # memsearch-dsh 插件会误报 "Installed memsearch CLI is incompatible with this plugin; --default-collection support is required"。
 export HOME="/Users/lijc"
+# 2026-09-28（先生令「取消并删除」Google/Antigravity 认证）：关掉 Hindsight 的代码库播种调查。
+#   该 survey 的 harness 回退链是 claude-code → codex → antigravity-cli → opencode；前三者本机都没有，
+#   于是落到 Google 的 Antigravity CLI（~/.local/bin/agy）⇒ agy 无登录态就拉起浏览器 Google 授权页。
+#   记忆播种（gitlog/会话）不受影响，只停掉这条会触发 Google 认证的调查。
+export HINDSIGHT_CODEBASE_SURVEY=0
 LOG="/tmp/dsh-web.log"
 
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" >> "$LOG"; }
