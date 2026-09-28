@@ -54,7 +54,8 @@ log(){ echo "[$(date '+%F %T')] $*" >> "$LOG"; }
 nlog(){ [ -x "$NOTIFY" ] || return 0
   local lvl="$1" title="$2" msg="$3"; shift 3
   "$NOTIFY" "$lvl" "$title" "$msg" --component laptop-fan "$@" >>"$LOG" 2>&1 || true; }
-ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null; }
+ssh_l(){ ssh -o BatchMode=yes -o ControlMaster=no -o ConnectTimeout=8 "$LAPTOP" "$1" 2>/dev/null | tr -d '\r'; }  # Windows ssh 输出 CRLF，去掉 CR 免得「2595\rMHz」
+
 
 # ---------- 状态文件（简单 key=value，避免依赖 jq） ----------
 st_get(){ [ -f "$STATE" ] || return 0; awk -F= -v k="$1" '$1==k{sub(/^[^=]*=/,"",$0); print; exit}' "$STATE" 2>/dev/null; }

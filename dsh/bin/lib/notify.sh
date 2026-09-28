@@ -43,6 +43,8 @@ NOTIFY_APP_WAIT="${NOTIFY_APP_WAIT:-40}"   # 0.2s × N 等 App 回执（post 约
 mkdir -p "$NOTIFY_LOGDIR" 2>/dev/null
 
 _jesc() { "$NOTIFY_PY" -c 'import json,sys;print(json.dumps(sys.argv[1])[1:-1],end="")' "$1" 2>/dev/null; }
+# Windows 侧 ssh 输出是 CRLF：CR 留在文本里会被 Cocoa 当成换行（曾把「SM 2595MHz」拆成两行）
+_cr() { printf '%s' "$1" | tr -d '\r'; }
 gui_ok() { [ "${NOTIFY_DRY:-0}" = "1" ] && return 1; [ "$(/bin/launchctl managername 2>/dev/null)" = "Aqua" ]; }
 is_night() {
   [ "${NOTIFY_FORCE_MUTE:-0}" = "1" ] && return 0
@@ -195,6 +197,8 @@ _i=0; while [ "$_i" -lt "${#_no[@]}" ]; do case "${_no[$_i]}" in
   *)           _i=$((_i+1));;
 esac; done
 unset _np _no _i
+title=$(_cr "$title"); msg=$(_cr "$msg"); points=$(_cr "$points"); cause=$(_cr "$cause")
+advice=$(_cr "$advice"); detail=$(_cr "$detail"); steps=$(_cr "$steps")
 case "$level" in info|progress|warn|alert|critical) ;; *) level=info;; esac
 case "$persona" in anna|kagemusha|finance) ;; *) persona="$(pick_persona "$level" "$component" "$title")";; esac
 
