@@ -28,7 +28,12 @@ HOLD_PKGS="dsh-checkpoint-rewind dsh-checkpoint-diff"
 # 2026-09-25 追加：这 4 个声明了「宿主下限 dsh >= 0.1.7-rc.2 / 0.1.7-alpha.1」，而本机为 0.1.5-rc.3
 #   → 装上很可能起不来（0.1.7 还改了 settings API）。待先生决定升级本体后再从名单移除。
 #   （对应 npm 字段：dsh.engines.dsh / dsh.compatibility.dsh）
-HOLD_PKGS="$HOLD_PKGS @linxin666/dsh-client-ui-git-graph @linxin666/dsh-client-ui-skill-explorer @linxin666/dsh-remote-web-ui @xmanrui/dsh-im"
+# 2026-09-29（先生令「开始2」）：本体已升 0.2.0-rc.2 ⇒ 解除 skill-explorer / dsh-im 的 HOLD；
+#   git-graph、remote-web-ui 保留在名单（remote-web-ui 早已停用，留着无副作用）。
+#   ⚠️ dsh-im 的 dsh.compatibility.dsh 是「版本线」写法，4.26.0 起恒为 0.1.7-alpha.1（与在跑的
+#   4.28.0 完全相同），而 4.28.0 在 0.2.0-rc.2 上由宿主正常加载、机器人收发正常 ⇒ 该字段已陈旧、
+#   宿主并不据它拦截，只会在本脚本的静态闸门被误拦 → 升 dsh-im 需 DP_FORCE=1（隔离测试仍必须过）。
+HOLD_PKGS="$HOLD_PKGS @linxin666/dsh-client-ui-git-graph @linxin666/dsh-remote-web-ui"
 # DP_ALLOW：--auto 模式下只有被点名的包才允许应用；默认空 = 只报告、不动插件树
 ALLOW_PKGS="${DP_ALLOW:-}"
 # 正式实例启动日志（com.user.dsh-web 的 StandardOut）与致命标记
