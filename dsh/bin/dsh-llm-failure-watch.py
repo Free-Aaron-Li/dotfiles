@@ -95,7 +95,10 @@ def scan_sessions() -> list[tuple[str, str]]:
             continue
         for m in FAIL_RE.finditer(text):
             msg = m.group(1).strip()
-            key = fp("llm", os.path.basename(path), mtime, msg)
+            # ⚠️ 指纹只吃「文件基名 + 证据文本」，绝不吃 mtime ——宿主会周期性重写
+            #    投影缓存（2026-09-29 09:02 实证：同一条 09-28 17:50 的 502 因 mtime 变化
+            #    被当成新证据二次告警）。mtime 只用于窗口过滤与展示。
+            key = fp("llm", os.path.basename(path), msg)
             if key in seen:
                 continue
             seen.add(key)
