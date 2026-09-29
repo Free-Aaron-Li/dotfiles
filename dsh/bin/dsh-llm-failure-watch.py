@@ -122,6 +122,9 @@ def scan_bili(st: dict) -> list[tuple[str, str]]:
         errs, reqs = len(CONN_ERR_RE.findall(text)), len(FWD_RE.findall(text))
         cur[path] = {"errors": errs, "requests": reqs, "seen": NOW}
         before = prev.get(path, {}).get("errors")
+        # 上游 ECONNRESET 常态化（实测 2 分钟 +5 次、累计 35/50）⇒ 只作上下文/日志，
+        # 绝不单独告警（否则每 120s 刷屏）；仅当会话缓存里出现真实「运行失败」
+        # 时才把它拼进告警正文，见 main() 的 ctx 分流。
         if before is not None and errs - before >= ERR_DELTA:
             out.append((fp("bili", path, errs), f"上游连接错误 +{errs - before}（累计 {errs}/{reqs} 次请求）：{os.path.basename(path)}"))
     st["bili"] = {k: v for k, v in cur.items() if NOW - v.get("seen", NOW) < 86400}
@@ -182,6 +185,9 @@ def main() -> int:
     fresh = [(k, d) for k, d in findings if k not in known or FORCE]
     for key, _ in findings:
         known[key] = NOW
+    if len(known) > 300:  # 只留最近 300 条指纹，防状态文件无限膨胀
+        for stale in sorted(known, key=known.get)[: len(known) - 300]:
+            known.pop(stale, None)
     st["fingerprints"] = known
     save_state(st)
 
@@ -195,14 +201,18 @@ def main() -> int:
         print(f"  · {line}")
 
     llm = [x for x in lines if "运行失败" in x]
+    ctx = [x for x in lines if "上游连接错误" in x and x not in llm]  # 仅上下文，不单独播报
     if llm:
+        body = "；".join(x.split("  ")[-1] for x in llm)
+        if ctx:
+            body += "｜同期 " + "；".join(x.split("  ")[-1] for x in ctx)
         notify(
             f"模型请求失败 ×{len(llm)}",
-            "；".join(x.split("  ")[-1] for x in llm)[:150],
+            body[:150],
             cause="模型请求被网关/上游拒绝（502 等 5xx ⇒ SERVER 类，默认已重试 5 次仍失败＝持续性故障）",
             advice="先看会话是否刚经历 dsh web 重启（重启会打断在途请求）；证据已归档 ~/.dsh/logs/dsh-incidents/",
         )
-    other = [x for x in lines if "运行失败" not in x]
+    other = [x for x in lines if "运行失败" not in x and x not in ctx]
     if other:
         notify(
             f"dsh 宿主异常 ×{len(other)}",
