@@ -304,6 +304,8 @@ if [[ -n "$COST_LINE" ]]; then
             ;;
     esac
 fi
+echo "- 💰 账目出口（先生 2026-09-30 令）：云端花费明细不再写进每日总结，见财务日报 ~/env/life/finance/reports/$(date +%F)-daily.md 的「☁️ 云端 API 花费」节。" >> "$ROUTINE"
+fi
 
 # 5. 二进制存在性（防 uv cache 被清事故重演）
 if [[ -x "$HOME/.local/bin/hindsight-api" ]]; then
