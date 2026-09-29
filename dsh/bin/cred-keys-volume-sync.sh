@@ -101,7 +101,9 @@ mp, rel, svc, enc, parts, pbytes, fbytes, mtime, chunk = sys.argv[1:10]
 try: mf = json.load(open(mp, encoding="utf-8"))
 except Exception: mf = {}
 it = mf.setdefault("items", {}).setdefault(rel, {})
-hist = list(it.get("history") or [])
+_h = it.get("history")
+hist = list(_h) if isinstance(_h, list) else []   # 兼容旧清单里的 bool 残留（list(False) 会 TypeError）
+if _h is not None and not isinstance(_h, list): it.pop("history", None)  # 清掉旧版遗留的 bool 残留
 if "bytes" in it and it["bytes"] != int(fbytes):
     hist.append({"bytes": it["bytes"], "mtime": it.get("mtime")})
 it.update({"service": svc, "encoding": enc, "parts": int(parts), "payload_bytes": int(pbytes),

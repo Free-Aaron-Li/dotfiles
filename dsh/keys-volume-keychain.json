@@ -5,7 +5,6 @@
       "chunk_size": 3600,
       "encoding": "gzip64",
       "fields": [],
-      "history": false,
       "mtime": "2026-09-05 21:20",
       "parse": "JSON",
       "parts": 5,
@@ -14,7 +13,7 @@
       "service": "keys/aegis/aegis-export-20260905-212005.json",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "amap/keys.toml": {
       "bytes": 38,
@@ -29,7 +28,6 @@
           "service_suffix": "Api"
         }
       ],
-      "history": false,
       "mtime": "2026-09-16 20:43",
       "parse": "单行键值(key = value)",
       "parts": 1,
@@ -38,7 +36,7 @@
       "service": "keys/amap/keys.toml",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "bugzilla/api_key.txt": {
       "bytes": 41,
@@ -53,7 +51,6 @@
           "service_suffix": "api_key"
         }
       ],
-      "history": false,
       "mtime": "2026-01-20 08:58",
       "parse": "单值(无键值结构)",
       "parts": 1,
@@ -62,7 +59,7 @@
       "service": "keys/bugzilla/api_key.txt",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/dida-mcp-token.json": {
       "bytes": 178,
@@ -77,7 +74,6 @@
           "service_suffix": "access_token"
         }
       ],
-      "history": false,
       "mtime": "2026-09-10 23:07",
       "parse": "JSON",
       "parts": 1,
@@ -91,7 +87,7 @@
         }
       ],
       "trailing_newline": false,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/dsh-credentials.yaml": {
       "bytes": 331,
@@ -117,13 +113,12 @@
           "bytes": 58,
           "chunk_size": 3600,
           "encoding": "literal",
-          "name": "DSH_WEIXIN_BOT_TOKEN_B744C185BF78F3C8EE533733",
+          "name": "DSH_WEIXIN_BOT_TOKEN_B1B6918573B2205B507C3C26",
           "parts": 1,
-          "service_suffix": "DSH_WEIXIN_BOT_TOKEN_B744C185BF78F3C8EE533733"
+          "service_suffix": "DSH_WEIXIN_BOT_TOKEN_B1B6918573B2205B507C3C26"
         }
       ],
-      "history": false,
-      "mtime": "2026-09-12 00:54",
+      "mtime": "2026-09-29 17:19",
       "parse": "YAML(退化解析: 顶层 key: value)",
       "parts": 1,
       "payload_bytes": 444,
@@ -131,7 +126,7 @@
       "service": "keys/dsh/dsh-credentials.yaml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/dsh-settings.yaml": {
       "bytes": 942,
@@ -146,7 +141,6 @@
           "service_suffix": "credential"
         }
       ],
-      "history": false,
       "mtime": "2026-09-12 00:53",
       "parse": "YAML(退化解析: 顶层 key: value)",
       "parts": 1,
@@ -155,7 +149,7 @@
       "service": "keys/dsh/dsh-settings.yaml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/easytier-mac-config.toml": {
       "bytes": 636,
@@ -170,7 +164,6 @@
           "service_suffix": "network_identity.network_secret"
         }
       ],
-      "history": false,
       "mtime": "2026-09-10 23:07",
       "parse": "TOML",
       "parts": 1,
@@ -184,43 +177,23 @@
         }
       ],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/hindsight-coding-agent.env": {
-      "bytes": 33371,
+      "bytes": 38052,
       "chunk_size": 3600,
       "encoding": "gzip64",
-      "fields": [
+      "fields": [],
+      "history": [
         {
-          "bytes": 35,
-          "chunk_size": 3600,
-          "encoding": "literal",
-          "name": "HINDSIGHT_API_LLM_3_API_KEY",
-          "parts": 1,
-          "service_suffix": "HINDSIGHT_API_LLM_3_API_KEY"
-        },
-        {
-          "bytes": 35,
-          "chunk_size": 3600,
-          "encoding": "literal",
-          "name": "HINDSIGHT_API_REFLECT_LLM_API_KEY",
-          "parts": 1,
-          "service_suffix": "HINDSIGHT_API_REFLECT_LLM_API_KEY"
-        },
-        {
-          "bytes": 35,
-          "chunk_size": 3600,
-          "encoding": "literal",
-          "name": "HINDSIGHT_API_CONSOLIDATION_LLM_API_KEY",
-          "parts": 1,
-          "service_suffix": "HINDSIGHT_API_CONSOLIDATION_LLM_API_KEY"
+          "bytes": 33371,
+          "mtime": "2026-09-10 23:58"
         }
       ],
-      "history": false,
-      "mtime": "2026-09-10 23:58",
+      "mtime": "2026-09-29 17:20",
       "parse": "KEY=VALUE",
-      "parts": 5,
-      "payload_bytes": 17192,
+      "parts": 6,
+      "payload_bytes": 20120,
       "policy": "secrets",
       "service": "keys/dsh/hindsight-coding-agent.env",
       "skipped": [
@@ -229,16 +202,48 @@
           "reason": "疑似占位符"
         },
         {
-          "name": "HINDSIGHT_API_LLM_1_API_KEY",
+          "name": "HINDSIGHT_API_REFLECT_LLM_API_KEY",
           "reason": "疑似占位符"
         },
         {
-          "name": "HINDSIGHT_API_LLM_2_API_KEY",
+          "name": "HINDSIGHT_API_CONSOLIDATION_LLM_API_KEY",
           "reason": "疑似占位符"
+        },
+        {
+          "name": "HINDSIGHT_API_REFLECT_MAX_CONTEXT_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_REFLECT_SOURCE_FACTS_MAX_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS",
+          "reason": "过短(5 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_REFLECT_TOOL_MAX_TOKENS",
+          "reason": "过短(4 字符)"
+        },
+        {
+          "name": "HINDSIGHT_API_REFLECT_MAX_HISTORY_TOKENS",
+          "reason": "过短(4 字符)"
         }
       ],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/ollama-id_ed25519": {
       "bytes": 387,
@@ -253,7 +258,6 @@
           "service_suffix": "private_key"
         }
       ],
-      "history": false,
       "mtime": "2026-09-10 23:07",
       "parse": "单值(无键值结构)",
       "parts": 1,
@@ -262,13 +266,12 @@
       "service": "keys/dsh/ollama-id_ed25519",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/remote-web-ui-devices.json": {
       "bytes": 708,
       "encoding": "base64",
       "fields": [],
-      "history": false,
       "mtime": "2026-09-10 23:07",
       "parse": "JSON",
       "parts": 1,
@@ -277,7 +280,7 @@
       "service": "keys/dsh/remote-web-ui-devices.json",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/shell-secrets.env": {
       "bytes": 285,
@@ -300,8 +303,7 @@
           "service_suffix": "HINDSIGHT_API_LLM_API_KEY"
         }
       ],
-      "history": false,
-      "mtime": "2026-09-10 23:31",
+      "mtime": "2026-09-29 17:20",
       "parse": "KEY=VALUE",
       "parts": 1,
       "payload_bytes": 380,
@@ -309,14 +311,13 @@
       "service": "keys/dsh/shell-secrets.env",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 12:59"
+      "updated": "2026-09-29 22:17"
     },
     "dsh/zshrc-pre-keys-migration.bak": {
       "bytes": 15307,
       "chunk_size": 3600,
       "encoding": "gzip64",
       "fields": [],
-      "history": true,
       "mtime": "2026-09-08 22:31",
       "parse": "KEY=VALUE",
       "parts": 3,
@@ -325,7 +326,7 @@
       "service": "keys/dsh/zshrc-pre-keys-migration.bak",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 11:02"
+      "updated": "2026-09-29 22:17"
     },
     "easytier/easytier.toml": {
       "bytes": 127,
@@ -340,7 +341,6 @@
           "service_suffix": "network_secret"
         }
       ],
-      "history": false,
       "mtime": "2026-09-26 18:53",
       "parse": "TOML",
       "parts": 1,
@@ -349,10 +349,10 @@
       "service": "keys/easytier/easytier.toml",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:17"
     },
     "ecas/mqtt.toml": {
-      "bytes": 1843,
+      "bytes": 1928,
       "encoding": "base64",
       "fields": [
         {
@@ -386,18 +386,31 @@
           "name": "admin_password",
           "parts": 1,
           "service_suffix": "admin_password"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "bridge_password",
+          "parts": 1,
+          "service_suffix": "bridge_password"
         }
       ],
-      "history": false,
-      "mtime": "2026-09-26 17:38",
+      "history": [
+        {
+          "bytes": 1843,
+          "mtime": "2026-09-26 17:38"
+        }
+      ],
+      "mtime": "2026-09-28 11:08",
       "parse": "TOML",
       "parts": 1,
-      "payload_bytes": 2460,
+      "payload_bytes": 2572,
       "policy": "secrets",
       "service": "keys/ecas/mqtt.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:17"
     },
     "ecas/postgres.toml": {
       "bytes": 560,
@@ -412,7 +425,6 @@
           "service_suffix": "password"
         }
       ],
-      "history": false,
       "mtime": "2026-09-25 23:55",
       "parse": "TOML",
       "parts": 1,
@@ -421,10 +433,10 @@
       "service": "keys/ecas/postgres.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:17"
     },
     "ecas/ubuntu-test.toml": {
-      "bytes": 1160,
+      "bytes": 1470,
       "encoding": "base64",
       "fields": [
         {
@@ -442,18 +454,31 @@
           "name": "auth_token",
           "parts": 1,
           "service_suffix": "auth_token"
+        },
+        {
+          "bytes": 43,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "internal_token",
+          "parts": 1,
+          "service_suffix": "internal_token"
         }
       ],
-      "history": false,
-      "mtime": "2026-09-26 20:15",
+      "history": [
+        {
+          "bytes": 1160,
+          "mtime": "2026-09-26 20:15"
+        }
+      ],
+      "mtime": "2026-09-28 09:49",
       "parse": "TOML",
       "parts": 1,
-      "payload_bytes": 1548,
+      "payload_bytes": 1960,
       "policy": "secrets",
       "service": "keys/ecas/ubuntu-test.toml",
       "skipped": [],
-      "trailing_newline": true,
-      "updated": "2026-09-27 13:00"
+      "trailing_newline": false,
+      "updated": "2026-09-29 22:17"
     },
     "ecas/web.toml": {
       "bytes": 926,
@@ -468,7 +493,6 @@
           "service_suffix": "web.auth_token"
         }
       ],
-      "history": false,
       "mtime": "2026-09-27 12:53",
       "parse": "TOML",
       "parts": 1,
@@ -477,7 +501,7 @@
       "service": "keys/ecas/web.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:17"
     },
     "ssh/ssh.toml": {
       "bytes": 185,
@@ -508,7 +532,6 @@
           "service_suffix": "ubuntu_Super_Server_user"
         }
       ],
-      "history": false,
       "mtime": "2026-09-26 19:47",
       "parse": "TOML",
       "parts": 1,
@@ -517,7 +540,7 @@
       "service": "keys/ssh/ssh.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:18"
     },
     "stripe/stripe_backup_code.txt": {
       "bytes": 219,
@@ -532,7 +555,6 @@
           "service_suffix": "stripe_backup_code"
         }
       ],
-      "history": false,
       "mtime": "2026-07-08 21:47",
       "parse": "单值(无键值结构)",
       "parts": 1,
@@ -541,7 +563,7 @@
       "service": "keys/stripe/stripe_backup_code.txt",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-09-27 13:00"
+      "updated": "2026-09-29 22:18"
     }
   },
   "note": "/Volumes/keys ⇄ macOS 钥匙串 镜像清单（先生 2026-09-27 令）。只记服务名/编码/字节/mtime，不记值、不记值的摘要。",
