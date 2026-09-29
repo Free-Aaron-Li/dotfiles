@@ -271,6 +271,40 @@ if [[ -n "$DS_TODAY" ]]; then
     echo "- 📊 最近统计：${DS_TODAY}（input tokens，deepseek 大头；应随节流下降）" >> "$ROUTINE"
 fi
 
+# 4b. 云端花费（DSH 本体）日额告警（2026-09-29 加：平台口径当日 ¥28.67，本地此前无花费预警线）
+COST_LINE=$(python3 - <<'PY' 2>/dev/null || true
+import json, os, datetime
+try:
+    d = json.load(open(os.path.expanduser("~/.dsh/storages/cost-meter/ledger.json"), encoding="utf-8"))
+    days = d.get("days", {})
+    now = datetime.datetime.now()
+    t = days.get(now.strftime("%Y-%m-%d")) or {}
+    y = days.get((now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")) or {}
+    c = float(t.get("cost", 0) or 0)
+    lvl = "ALERT" if c >= 30 else ("WARN" if c >= 15 else "OK")
+    print("%s|%.2f|%d|%s|%s|%.2f" % (lvl, c, int(t.get("calls", 0) or 0),
+          format(int(t.get("input", 0) or 0), ","), format(int(t.get("output", 0) or 0), ","),
+          float(y.get("cost", 0) or 0)))
+except Exception:
+    pass
+PY
+)
+if [[ -n "$COST_LINE" ]]; then
+    IFS='|' read -r C_LVL C_TODAY C_CALLS C_IN C_OUT C_YEST <<< "$COST_LINE"
+    case "$C_LVL" in
+        ALERT)
+            echo "- 🚨 云端花费（DSH 本体）：今日 ¥${C_TODAY}（${C_CALLS} 次调用，输入 ${C_IN} / 输出 ${C_OUT}）已超 ¥30 告警线；昨日 ¥${C_YEST}" >> "$ROUTINE"
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "云端花费超线 ¥${C_TODAY}" "DSH 本体今日云端花费 ¥${C_TODAY}（${C_CALLS} 次调用）超 ¥30 告警线；昨日 ¥${C_YEST}" --component daily-routine --persona kagemusha --points "峰时＝北京时间 09:00–12:00、14:00–18:00，重活排谷时" --cause "上下文长度 × 回合数（未命中输入＋输出为主）" --advice "合并操作减少回合、工具输出先裁剪、批量改 AGENTS.md、长任务排谷时" >/dev/null 2>&1 || true
+            ;;
+        WARN)
+            echo "- ⚠️ 云端花费（DSH 本体）：今日 ¥${C_TODAY}（${C_CALLS} 次调用）超 ¥15 提醒线；昨日 ¥${C_YEST}" >> "$ROUTINE"
+            ;;
+        *)
+            echo "- ✅ 云端花费（DSH 本体）：今日 ¥${C_TODAY} / ${C_CALLS} 次调用（输入 ${C_IN} / 输出 ${C_OUT}），昨日 ¥${C_YEST}" >> "$ROUTINE"
+            ;;
+    esac
+fi
+
 # 5. 二进制存在性（防 uv cache 被清事故重演）
 if [[ -x "$HOME/.local/bin/hindsight-api" ]]; then
     echo "- ✅ hindsight-api 二进制：就位（~/.local/bin）" >> "$ROUTINE"
@@ -304,6 +338,30 @@ print('YES' if a and b and a > b else 'NO')" 2>/dev/null)
     fi
 else
     echo "- ⚠️ hindsight 上游版本查询失败（网络/注册表）" >> "$ROUTINE"
+fi
+
+# 7. 明文密钥扫描（2026-09-29 新增，防「凭据副本落在非合规区」复发）
+SCAN_PY="$HOME/env/dsh/scripts/security/scan-plaintext-keys.py"
+if [[ -f "$SCAN_PY" ]]; then
+    SCAN_OUT=$(python3 "$SCAN_PY" 2>&1) || SCAN_RC=$?
+    SCAN_RC="${SCAN_RC:-0}"
+    SCAN_FPS=$(printf '%s\n' "$SCAN_OUT" | grep -E '^[[:space:]]+fp=' | awk '{print $1}' | sed 's/^fp=//' | paste -sd, - 2>/dev/null)
+    SCAN_N=$(printf '%s\n' "$SCAN_OUT" | sed -n 's/^✗ 命中 \([0-9]*\) 个不同值.*/\1/p' | head -1)
+    SCAN_N="${SCAN_N:-0}"
+    if [[ "$SCAN_RC" != "0" ]]; then
+        echo "- ❌ **明文密钥副本命中 ${SCAN_N} 个值**（指纹 ${SCAN_FPS:-见扫描输出}）→ 备份后清理：\`python3 $SCAN_PY --fix\`" >> "$ROUTINE"
+        _FPKEY=$(printf '%s' "$SCAN_FPS" | shasum | awk '{print $1}')
+        _FPSTAMP="$HOME/.dsh/.plaintext-scan-notified"
+        _LAST=""; [[ -f "$_FPSTAMP" ]] && _LAST=$(cat "$_FPSTAMP")
+        if [[ "$_LAST" != "$TODAY $_FPKEY" ]]; then
+            printf '%s' "$TODAY $_FPKEY" > "$_FPSTAMP"
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "明文密钥副本（${SCAN_N} 个值）" "每日扫描在非合规区发现 sk- 型明文凭据副本（值不打印），详见 ~/.dsh/daily-routine.md" --component daily-routine --persona kagemusha --points "指纹：${SCAN_FPS:-见扫描输出}" --cause "凭据副本落在非钥匙串/非挂载卷处（违反 §5）" --advice "跑 python3 $SCAN_PY --fix 备份并脱敏，再按 §5 判定是否轮换" >/dev/null 2>&1 || true
+        fi
+    else
+        echo "- ✅ 明文密钥扫描：非合规区 0 命中" >> "$ROUTINE"
+    fi
+else
+    echo "- ⏭️ 明文密钥扫描：扫描器未安装（$SCAN_PY）" >> "$ROUTINE"
 fi
 
 # 输出供 agent 读取
