@@ -303,8 +303,7 @@ if [[ -n "$COST_LINE" ]]; then
             echo "- ✅ 云端花费（DSH 本体）：今日 ¥${C_TODAY} / ${C_CALLS} 次调用（输入 ${C_IN} / 输出 ${C_OUT}），昨日 ¥${C_YEST}" >> "$ROUTINE"
             ;;
     esac
-fi
-echo "- 💰 账目出口（先生 2026-09-30 令）：云端花费明细不再写进每日总结，见财务日报 ~/env/life/finance/reports/$(date +%F)-daily.md 的「☁️ 云端 API 花费」节。" >> "$ROUTINE"
+    echo "- 💰 账目出口（先生 2026-09-30 令）：云端花费明细不再写进每日总结，见财务日报 ~/env/life/finance/reports/$(date +%F)-daily.md 的「☁️ 云端 API 花费」节。" >> "$ROUTINE"
 fi
 
 # 5. 二进制存在性（防 uv cache 被清事故重演）
