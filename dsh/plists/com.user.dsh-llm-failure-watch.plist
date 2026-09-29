@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/Users/lijc/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>Label</key>
+	<string>com.user.dsh-llm-failure-watch</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>/Users/lijc/.files/dsh/bin/lib/job-run.sh</string>
+		<string>--quiet</string>
+		<string>dsh-llm-failure-watch</string>
+		<string>/usr/bin/python3</string>
+		<string>/Users/lijc/.files/dsh/bin/dsh-llm-failure-watch.py</string>
+	</array>
+	<key>StandardErrorPath</key>
+	<string>/Users/lijc/.dsh/logs/dsh-llm-failure-watch.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/lijc/.dsh/logs/dsh-llm-failure-watch.log</string>
+	<key>StartInterval</key>
+	<integer>120</integer>
+</dict>
+</plist>

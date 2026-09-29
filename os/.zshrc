@@ -437,6 +437,10 @@ function dp-start() {
 #   最后**验证端口真释放**才报成功（失败返回 1）。
 function dp-stop() {
     _dp_guard || return 1
+    # 0) 现场快照（拆之前抓证据：/tmp/dsh-web.log 每次 dsh web 启动都会被截断）
+    #    2026-09-28 17:50 那次「DeepSeek Messages request failed (502)」差点无证可取；
+    #    先生 2026-09-29 令「必须严肃处理」。快照恒 exit 0，绝不阻断停机。
+    /bin/bash "$HOME/.files/dsh/bin/dsh-incident-snapshot.sh" dp-stop >/dev/null 2>&1 || true
     local uid=$(id -u) port="$DSH_WEB_PORT" pids i orphans
     # 1) launchd 侧卸载：必须真 bootout，否则 KeepAlive 会把进程再拉起来
     if launchctl print "gui/$uid/$DSH_WEB_LABEL" >/dev/null 2>&1; then

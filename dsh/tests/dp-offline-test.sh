@@ -57,6 +57,7 @@ run_case() { # run_case <label> <port> <fn> [extra_env...]
     local label="$1" port="$2" fn="$3"; shift 3
     # DP_ORPHAN_PATTERN 默认改写为标记串：即使守卫失效，也绝不让 pgrep 命中真实 dsh web 进程
     env "DP_ORPHAN_PATTERN=${DP_ORPHAN_PATTERN:-dp-offline-orphan-marker}" "$@" \
+        "DSH_INCIDENT_DIR=${DSH_INCIDENT_DIR:-$TMP/incidents}" \
         PATH="$SHIM_BIN:$PATH" LAUNCHCTL_LOG="$LOG" DOMAIN_ATTEMPT_LOG="$DOMAIN_LOG" \
         CASE_LABEL="$label" CASE_PORT="$port" CASE_FN="$fn" ZSH_FUNCS="$FUNCS" \
         zsh -f -c '
@@ -129,6 +130,18 @@ echo "== C7 负向对照：老的危险命令必须被垫片拦住（证明这�
 ctrl=$(PATH="$SHIM_BIN:$PATH" LAUNCHCTL_LOG="$LOG" DOMAIN_ATTEMPT_LOG="$DOMAIN_LOG" zsh -f -c 'launchctl bootout "gui/$(id -u)/"' 2>&1); rc=$?
 [[ $rc -ne 0 ]] && { echo "  ✅ 域级 bootout 被拒（rc=$rc）"; PASS=$((PASS+1)); } || { echo "  ❌ 垫片没拦住域级 bootout"; FAIL=$((FAIL+1)); }
 chk "域级尝试被记账" "!!!" "$(cat "$DOMAIN_LOG")"
+
+echo "== C8 dp-stop 先做现场快照（证据保全；2026-09-29 先生令「必须严肃处理」）=="
+: > "$LOG"; : > "$DOMAIN_LOG"
+out=$(run_case 'com.user.__offline__' 3095 'dp-stop' DP_ALLOW_IN_DSH=1)
+chk "停机仍报成功（快照不得阻断）" "✅ 已停止（端口 3095 已释放）" "$out"
+snap=$(ls -1d "$TMP/incidents"/*-dp-stop 2>/dev/null | tail -1)
+if [[ -n "$snap" && -f "$snap/MANIFEST.txt" ]]; then
+    echo "  ✅ 现场快照已生成：$(basename "$snap")"; PASS=$((PASS+1))
+    chk "清单记录了原因" "原因: dp-stop" "$(cat "$snap/MANIFEST.txt")"
+else
+    echo "  ❌ 未生成现场快照（$TMP/incidents）"; FAIL=$((FAIL+1))
+fi
 
 echo
 echo "结果：$PASS 通过 / $FAIL 失败（垫片日志 $LOG）"
