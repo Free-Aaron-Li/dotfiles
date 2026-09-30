@@ -3,7 +3,11 @@
 #
 #   ① 与游戏本通信中断（连续 FAIL_CONFIRM 拍探不通 10.10.10.13:11434）
 #        · 另一台叠加网节点也不通 / easytier-core 不在 ⇒ 归因「Mac 侧叠加网故障」→ alert（kagemusha）
-#        · 另一台节点还通 ⇒ 归因「游戏本自身离线」→ 只记日志（route.sh / cloud-notice 已在报「算力不可达」）
+#        · 另一台节点还通 + 游戏本主机层（SSH 22）不通 ⇒ 归因「游戏本主机离线」→ 只记日志
+#        · 另一台节点还通 + 游戏本主机层通 ⇒ 归因「游戏本在线但 ollama 未运行」→ 只记日志
+#          ★ 2026-09-30（先生令）：此前只有 ollama 层探针，会把「ollama 没起来」误报成「游戏本离线」。
+#           实测那次是 Mac 自己的停机请求（hindsight-route.sh:800）杀了 ollama，llama-server 孤儿抱住
+#           6.8GB 显存；现由游戏本侧 ollama-vram-guard.ps1 每 3 分钟按功耗/显存自动拉起并清孤儿。
 #   ② Mac 侧故障持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
 #   ③ 通信恢复 → alert「✅ 本地算力已启动」+ 算力源明细（档位/模型/端点/游戏本模型表/中断时长/归因）
 #
@@ -20,6 +24,7 @@ LAPTOP_IP="${LINKWATCH_LAPTOP_IP:-10.10.10.13}"
 OLLAMA_PORT="${LINKWATCH_OLLAMA_PORT:-11434}"
 PEER_IP="${LINKWATCH_PEER_IP:-10.10.10.11}"      # ubuntu-Super-Server：用来区分「Mac 侧断」还是「游戏本离线」
 PEER_PORT="${LINKWATCH_PEER_PORT:-22}"
+LAPTOP_HOST_PORT="${LINKWATCH_LAPTOP_HOST_PORT:-22}"   # ★ 2026-09-30 主机层探针：区分「主机离线」与「ollama 未运行」
 LAPTOP_NAME="${LINKWATCH_LAPTOP_NAME:-oranpear}"
 
 NOTIFY="${LINKWATCH_NOTIFY_CMD:-$HOME/.files/dsh/bin/lib/notify.sh}"
@@ -30,6 +35,8 @@ TIER_ENV="${LINKWATCH_TIER_ENV:-$HOME/.hindsight/profiles/coding-agent.env}"
 
 LAPTOP_CMD="${LINKWATCH_LAPTOP_CMD:-}"           # 0=端点应答；非 0=不通（测试注入）
 PEER_CMD="${LINKWATCH_PEER_CMD:-}"
+LAPTOP_HOST_CMD="${LINKWATCH_LAPTOP_HOST_CMD:-}"        # 测试注入：主机层探针
+STOP_REQUESTED="${LINKWATCH_STOP_REQUESTED:-$HOME/.dsh/laptop-stop-requested}"   # route.sh 主动停机标记
 EASYTIER_CMD="${LINKWATCH_EASYTIER_CMD:-}"       # 输出 pid（可为空）
 
 FAIL_CONFIRM="${LINKWATCH_FAIL_CONFIRM:-3}"      # 连续 N 拍不通 → 判中断
@@ -71,6 +78,8 @@ tcp_ok(){ nc -z -G "$NC_TIMEOUT" -w "$NC_TIMEOUT" "$1" "$2" >/dev/null 2>&1; }
 laptop_http_ok(){ [ -n "$LAPTOP_CMD" ] && { "$LAPTOP_CMD" >/dev/null 2>&1; return $?; }
   curl -fs -m "$CURL_TIMEOUT" -o /dev/null "http://$LAPTOP_IP:$OLLAMA_PORT/api/version" 2>/dev/null; }
 peer_ok(){ [ -n "$PEER_CMD" ] && { "$PEER_CMD" >/dev/null 2>&1; return $?; }; tcp_ok "$PEER_IP" "$PEER_PORT"; }
+laptop_host_ok(){ [ -n "$LAPTOP_HOST_CMD" ] && { "$LAPTOP_HOST_CMD" >/dev/null 2>&1; return $?; }
+  tcp_ok "$LAPTOP_IP" "$LAPTOP_HOST_PORT"; }
 easytier_pid(){ if [ -n "$EASYTIER_CMD" ]; then "$EASYTIER_CMD" 2>/dev/null | head -1
   else pgrep -f 'easytier-core' 2>/dev/null | head -1; fi; }
 laptop_models(){ [ -n "$LAPTOP_CMD" ] && { echo "（测试注入）"; return; }
@@ -86,7 +95,8 @@ tier_info(){ local t m u
 tier_label(){ case "$1" in day) echo "白天档（算力源=游戏本）";; night) echo "夜间档（算力源=游戏本，降噪限频）"
   ;; mac) echo "本机 Mac 兜底档（算力源=本机 qwen3-4b-16k）";; *) echo "未知档";; esac; }
 attr_label(){ case "$1" in mac|mac_noproc) echo "Mac 侧叠加网故障（EasyTier 卡死 / 未运行，已重启）"
-  ;; laptop) echo "游戏本自身离线（已回线）" ;; *) echo "未记录" ;; esac; }
+  ;; laptop) echo "游戏本主机离线（已回线）" ;;
+  ollama_off) echo "游戏本在线，ollama 服务未运行（停机后未拉起 / 孤儿 runner 占显存）" ;; *) echo "未记录" ;; esac; }
 et_log_tail(){ [ "$EASYTIER_LOG" = "-" ] && { echo "（未读）"; return; }
   local t; t=$(tail -1 "$EASYTIER_LOG" 2>/dev/null | tr -d '\r' | cut -c1-160)
   echo "${t:-（读不到 /tmp/easytier.log）}"; }
@@ -132,8 +142,10 @@ do_status(){ st_load
   local pid pe host up=0 ti
   pid=$(easytier_pid); peer_ok && pe=1 || pe=0
   if laptop_http_ok; then up=1; fi; tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1 || host=0
+  local lhost=0; laptop_host_ok && lhost=1
   ti=$(tier_info)
   echo "游戏本端点 ${LAPTOP_IP}:${OLLAMA_PORT}: $( [ "$up" = 1 ] && echo 应答 || echo 不通 )（TCP 层：$( [ "$host" = 1 ] && echo 通 || echo 不通 )）"
+  echo "游戏本主机 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}: $( [ "$lhost" = 1 ] && echo 通 || echo 不通 )$( [ "$up" = 0 ] && [ "$lhost" = 1 ] && echo "（主机层通而端点不通 ⇒ 只是 ollama 未运行）" )"
   echo "另一叠加网节点 ${PEER_IP}:${PEER_PORT}: $( [ "$pe" = 1 ] && echo 通 || echo 不通 )"
   echo "easytier-core pid: ${pid:-NONE}"
   echo "看门状态: ${f_state:-init}（连续失败 ${f_fail:-0} / 连续成功 ${f_ok:-0}）$( [ -n "$f_down_since" ] && echo "，中断始于 $(hm "$f_down_since")（$(fmt_dur $((NOW - $(num "$f_down_since" "$NOW") )))）" )"
@@ -143,9 +155,10 @@ do_status(){ st_load
 
 # ---------- tick ----------
 do_tick(){ st_load
-  local pid pe up=0 host=0 prev esc ds dur attr
+  local pid pe up=0 host=0 lhost=0 prev esc ds dur attr
   pid=$(easytier_pid); peer_ok && pe=1 || pe=0
   if laptop_http_ok; then up=1; host=1; else tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1; fi
+  laptop_host_ok && lhost=1
   prev="${f_state:-init}"; f_fail=$(num "$f_fail" 0); f_ok=$(num "$f_ok" 0); esc=$(num "$f_esc" 0)
   ds="$f_down_since"
 
@@ -164,15 +177,22 @@ do_tick(){ st_load
     if [ "$prev" != down ] && [ "$f_fail" -ge "$FAIL_CONFIRM" ]; then
       f_state=down; ds="$NOW"; esc=0
       attr=laptop
-      [ "$host" = 0 ] && { [ "$pe" = 1 ] && attr=laptop || attr=mac; }
-      [ "$host" = 1 ] && attr=laptop
+      if [ "$host" = 0 ]; then
+        if [ "$pe" = 1 ]; then
+          [ "$lhost" = 1 ] && attr=ollama_off || attr=laptop    # ★ 主机层通 ⇒ 只是 ollama 没起来
+        else
+          attr=mac
+        fi
+      fi
       [ -z "$pid" ] && attr=mac_noproc
       f_attr="$attr"
       if [ "$attr" = mac ] || [ "$attr" = mac_noproc ]; then
         alert_mac_fault "$pid" "$pe"
         log "⚠️ 判为 Mac 侧叠加网故障（attr=$attr，host=$host，peer=$pe）→ 已 alert"
+      elif [ "$attr" = ollama_off ]; then
+        log "游戏本在线但 ollama 未运行（主机层 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}=通、11434 不通；peer=$pe pid=${pid:-NONE}）→ 只记日志$( [ -f "$STOP_REQUESTED" ] && echo "（本地策略已请求停机 ⇒ 预期，等看门狗/route.sh 拉起）" )"
       else
-        log "游戏本不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host）→ 只记日志（route.sh/cloud-notice 已有播报）"
+        log "游戏本主机不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host，主机层=$lhost）→ 只记日志（route.sh/cloud-notice 已有播报）"
       fi
     elif [ "$prev" = down ]; then
       if [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ -n "$ds" ] && [ $((NOW - $(num "$ds" "$NOW"))) -ge "$ESCALATE_SECS" ]; then

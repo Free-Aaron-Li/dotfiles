@@ -35,6 +35,10 @@ CAP_RECOOL_SECS="${LAPTOP_CAP_RECOOL_SECS:-1200}"  # ★ 先生 2026-09-27「按
                                                    #   600→1200s：10min 窗口下「解锁↔回档」几分钟就一轮，
                                                    #   事件流被反复横跳刷屏（实测 15:57→16:03 两轮）
                                                    #   窗口内若又升到 ≥CAP_TRIGGER_TEMP ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）
+# ★ 先生 2026-09-29「可以」：**回档后 CAP_RECOOL_SECS 内不再解锁**（滞后规则，消除每分钟横跳）
+#   实测（2026-09-29 20:43–20:50）：解锁后满载 60s 就冲到 83–84℃，而「≤75℃ 连续 2 拍」比观察窗更早生效
+#   ⇒ 每约 2 分钟一轮「解锁↔回档」，解锁试探零收益。新规则：回档后 20 分钟内保持 900MHz（不再试探满速），
+#   窗口到期才允许重新解锁；判定复用回档时间戳 recool_notify_at，不新增状态键。阈值一律未动。
 # ★ 先生 2026-09-28「可以，白天本身环境温度就高」：白天加一条快速通道
 #   ≥CAP_FAST_TEMP(83℃) **连续** CAP_FAST_AFTER_SECS(300s=5min) ⇒ 不等 CAP_AFTER_SECS(30min) 直接降一档；
 #   夜里（安静窗口内/强制安静）仍只走 30 分钟规则；恢复规则不变（≤75℃ 连续 2 拍）
@@ -117,6 +121,37 @@ hindsight_busy(){
 is_day_route(){   grep -q '^HINDSIGHT_ROUTE_TIER=day'   "$ENV" 2>/dev/null; }
 is_night_route(){ grep -q '^HINDSIGHT_ROUTE_TIER=night' "$ENV" 2>/dev/null; }
 is_mac_route(){   grep -q '^HINDSIGHT_ROUTE_TIER=mac'   "$ENV" 2>/dev/null; }
+# ★ 2026-09-29 先生令（游戏本离线时不许切到死端点 + 档位粘性）：
+#   旧实现「窗口外 → 归一 day」不检查 day 端点死活：游戏本一关机就切到死端点，并在一拍内
+#   「切 day → 停按需拉起的 Mac ollama → 显存被占 → 降级 mac」来回横跳（实测 2026-09-29 09:13）。
+#   ⇒ 切 day 前必须探活游戏本 ollama，且要**连续** DAY_PROBE_STICKY 拍成功才放行（粘性）；
+#     任何一次失败立刻清零成功计数（一次侥幸成功不足以回档）。
+DAY_PROBE_URL="${DAY_PROBE_URL:-http://10.10.10.13:11434/api/version}"
+DAY_PROBE_STICKY="${DAY_PROBE_STICKY:-2}"          # 连续成功 N 拍才允许「切回 day」
+DAY_PROBE_WARN_FAILS="${DAY_PROBE_WARN_FAILS:-3}"  # 连续失败 N 拍 → 只提示一次（不刷屏）
+DAY_PROBE_STATE="${DAY_PROBE_STATE:-$HOME/.dsh/laptop-day-probe.state}"    # "<连续成功> <连续失败>"
+DAY_PROBE_WARN_MARK="${DAY_PROBE_WARN_MARK:-$HOME/.dsh/laptop-day-probe.warned}"
+laptop_llm_up(){ curl -s -o /dev/null -m 3 "$DAY_PROBE_URL" 2>/dev/null; }
+day_probe_read(){ local s ok fail; s=$(cat "$DAY_PROBE_STATE" 2>/dev/null)
+  ok=${s%% *}; fail=${s##* }
+  case "$ok"   in ''|*[!0-9]*) ok=0 ;;   esac
+  case "$fail" in ''|*[!0-9]*) fail=0 ;; esac
+  echo "$ok $fail"; }
+day_probe_tick(){   # $1 = 本拍已知在线（1/0；空 = 自己探活）  返回 0 = 允许切 day
+  local known="${1:-}" up=0 ok fail
+  case "$known" in 1) up=1 ;; 0) up=0 ;; *) laptop_llm_up && up=1 ;; esac
+  read -r ok fail <<<"$(day_probe_read)"
+  if [ "$up" = "1" ]; then ok=$((ok+1)); fail=0; else ok=0; fail=$((fail+1)); fi
+  printf '%s %s\n' "$ok" "$fail" > "$DAY_PROBE_STATE"
+  if [ "$up" = "1" ] && [ "$ok" -ge "$DAY_PROBE_STICKY" ]; then rm -f "$DAY_PROBE_WARN_MARK"; return 0; fi
+  return 1; }
+route_tier_name(){ local t; t=$(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" 2>/dev/null | head -1 | cut -d= -f2); echo "${t:-未知}"; }
+day_probe_warn_once(){   # 连续失败达阈值只提示一次（成功时由 day_probe_tick 清标记）
+  local ok fail; read -r ok fail <<<"$(day_probe_read)"
+  [ "$fail" -ge "$DAY_PROBE_WARN_FAILS" ] || return 0
+  [ -f "$DAY_PROBE_WARN_MARK" ] && return 0
+  : > "$DAY_PROBE_WARN_MARK"
+  nlog warn "游戏本 11434 探活连续失败 ${fail} 拍" "不切回 day 档（保持 $(route_tier_name) 档，避免切到死端点后反复 kickstart）；游戏本恢复后自动回 day" --persona anna --cause "游戏本离线/ollama 未起"; }
 # ★ 2026-09-26 先生令：游戏本显存不够/在玩游戏时，记忆处理**降级到本机 Mac 算力**，
 #   不再落云端（旧行为是 log「走云端」→ 直接烧钱）。判据 = 游戏本显存水位 + 游戏旗标。
 VRAM_FREE_LIMIT=1500   # MiB：超过视为游戏/其它程序占用显存
@@ -220,12 +255,16 @@ fallback_to_local(){   # 降级：切 mac 档（纯本机 Mac qwen3-4b-16k；★
 }
 promote_to_day(){      # 恢复：游戏本空闲后切回白天档（游戏本 qwen3:8b）
   is_day_route && { log "已是白天档，跳过"; return 0; }
+  # ★ 2026-09-29：游戏结束要回 day 档，但游戏本可能已被关机 ⇒ 先探活（粘性）
+  day_probe_tick || { day_probe_warn_once; log "游戏本 11434 探活未通过 → 暂不切回 day 档（保持 $(route_tier_name) 档）"; return 0; }
   route_switch_ok || return 0
   apply_route day
 }
 laptop_nostart_set(){   # ★ 2026-09-26：Mac 判定「现在不要游戏本」时落标，
+  : > "$HOME/.dsh/laptop-stop-requested" 2>/dev/null   # ★ 2026-09-30：本地标记，供 watch 区分「我们主动停机」与「意外挂了」
   ssh_l 'echo quiet > C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }  # 让游戏本侧显存守护不要自动拉起
-laptop_nostart_clear(){ ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }
+laptop_nostart_clear(){ rm -f "$HOME/.dsh/laptop-stop-requested" 2>/dev/null
+  ssh_l 'del C:\Users\test_\ollama-nostart.flag' >/dev/null 2>&1; }
 # ★ 2026-09-26 先生令（night 档仍用游戏本，但要「大幅降噪」）：
 #   实测 RTX 4070 Laptop 锁 900MHz：功耗 115W→54W、温度 78℃→69℃，风扇噪音大幅下降；
 #   -pl（功耗墙）在本机不支持（"not supported in current scope"），锁频是唯一可用的硬件降噪手段。
@@ -274,7 +313,7 @@ cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
 
 laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $3 = 白天档(0/1)
   local up="${1:-0}" gaming="${2:-0}" day_tier="${3:-0}" now tmp hot step cool ss held sheld mhz nstep recool recstep
-  local recap_mhz recap_at quiet_again fast fastheld
+  local recap_mhz recap_at quiet_again fast fastheld precool
   [ "${LAPTOP_TEMP_CAP_ENABLE:-1}" = "1" ] || return 0
   [ "$up" = "1" ] || return 0
   if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频
@@ -326,7 +365,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $
                  nlog info "冷却观察窗内再次升温 → 已恢复限频 ${mhz}MHz" "解锁后 ${CAP_RECOOL_SECS}s 观察窗内 GPU 又升到 ${tmp}℃，直接回到刚解锁的档次" \
                     --persona anna --points "上限 ${mhz}MHz；观察窗 ${CAP_RECOOL_SECS}s（先生 2026-09-27 批准，600→1200s）" \
                     --cause "解锁后本地推理立刻满速发热，温度很快回升" \
-                    --advice "同一档在观察窗内重复回档只记日志、不重复播报；若仍嫌吵可再调 LAPTOP_CAP_RECOOL_SECS 或降恢复线"
+                    --advice "同一档在观察窗内重复回档只记日志、不重复播报；且观察窗内保持本档不再解锁（先生 2026-09-29 批准），到期才重新试探满速"
               fi
            fi
         fi
@@ -371,9 +410,17 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $
      if [ "$tmp" -le "$CAP_RELEASE_TEMP" ]; then
         cool=$(( cool + 1 ))
         if [ "$step" -gt 0 ] && [ "$cool" -ge "$CAP_RELEASE_TICKS" ]; then
-           nstep=$(( step - 1 )); cool=0; ss=$now
+           nstep=$(( step - 1 )); precool=$cool; cool=0; ss=$now
            if [ "$nstep" = "0" ]; then
-              if in_window || quiet_force_active; then
+              # ★ 回档后冷却观察窗（先生 2026-09-29「可以」批准）：同一档回档后 CAP_RECOOL_SECS 内**不再解锁**，
+              #   直接保持当前档（900MHz），窗口到期才允许重新试探满速。
+              #   动机（2026-09-29 夜间实测）：解锁后满载 60s 即冲到 83–84℃，而「≤75℃ 连续 2 拍」比观察窗更早
+              #   生效 ⇒ 每约 2 分钟一轮「解锁↔回档」横跳，解锁试探无收益。回档时间戳复用 recool_notify_at，无需新状态键。
+              if [ -n "${recap_at:-}" ] && [ $(( now - recap_at )) -lt "$CAP_RECOOL_SECS" ] \
+                 && ! in_window && ! quiet_force_active; then
+                 cool=$precool   # 保留冷却计数：只有刚跨过门槛那一拍记一次日志，避免每拍刷屏
+                 [ "$precool" -eq "$CAP_RELEASE_TICKS" ] && log "温度限频：距上次回档仅 $(( now - recap_at ))s（< ${CAP_RECOOL_SECS}s 冷却观察窗）⇒ 保持 900MHz 不解锁（窗口到期后再试探满速）"
+              elif in_window || quiet_force_active; then
                  if cap_apply 900; then step=1
                     log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃，但仍在安静窗口 ⇒ 只回到安静档上限 900MHz（夜里不完全放开）"
                  fi
@@ -384,7 +431,7 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $
                     log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍 ⇒ 解除限频（GPU 恢复满速）"
                     nlog info "✅ GPU 已转凉 → 解除限频" "GPU ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃（连续 ${CAP_RELEASE_TICKS} 拍），已 nvidia-smi -rgc 恢复满速" \
                        --persona anna --points "温度限频解除，风扇仍按当前档位（窗口外交还 EC / 窗口内安静曲线）；开 ${CAP_RECOOL_SECS}s 冷却观察窗：窗口内若再升到 ≥${CAP_TRIGGER_TEMP}℃ 直接回到 ${recstep} 档（不必再等 ${CAP_AFTER_SECS}s）" \
-                       --advice "再次连续 ≥${CAP_TRIGGER_TEMP}℃ 达 ${CAP_AFTER_SECS}s 会自动重新限频"
+                       --advice "开 ${CAP_RECOOL_SECS}s 冷却观察窗：窗口内若再升到 ≥${CAP_TRIGGER_TEMP}℃ 直接回到 ${recstep} 档；窗口内不再解锁（先生 2026-09-29 批准），到期后才重新试探满速"
                  fi
               fi
            else
@@ -505,16 +552,34 @@ cool_down(){   # ★ 2026-09-26 先生令：night 档改用游戏本（不再停
 }
 wake_up(){
   laptop_nostart_clear
-  apply_route day
-  laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc）"
-  if in_quiet; then log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 跳过游戏本启动（不打扰先生）"; return 0; fi
-  local i
-  for i in 1 2 3; do
-    laptop_nostart_clear
-    if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then log "已触发游戏本启动任务（第 ${i} 次尝试）"; return 0; fi
-    log "⚠️ 游戏本启动触发失败（第 ${i}/3 次），15s 后重试"; sleep 15
-  done
-  log "⚠️ 游戏本启动触发连续 3 次失败（游戏本 08:00 自带兜底任务仍会拉起服务）"
+  # ★ 2026-09-29 先生令：切 day 前先探活 11434；探活不通仍照旧尝试拉起游戏本，
+  #   但**不切 day 档**（保持当前档），等游戏本就绪后由 watch 的粘性逻辑切回。
+  local up=0 i
+  laptop_llm_up && up=1
+  if [ "$up" = "1" ]; then
+     apply_route day
+     laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc）"
+  else
+     log "⚠️ 游戏本 11434 探活未通过（当前 $(route_tier_name) 档）→ 先尝试拉起游戏本，暂不切 day 档"
+  fi
+  if in_quiet; then
+     log "安静时段（至 $(head -1 "$QUIET_FILE" | tr -d '\r')）→ 跳过游戏本启动（不打扰先生）"
+  else
+     for i in 1 2 3; do
+        laptop_nostart_clear
+        if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then log "已触发游戏本启动任务（第 ${i} 次尝试）"; break; fi
+        log "⚠️ 游戏本启动触发失败（第 ${i}/3 次），15s 后重试"; sleep 15
+     done
+  fi
+  [ "$up" = "1" ] && return 0
+  for i in 1 2 3; do laptop_llm_up && { up=1; break; }; sleep 5; done   # 拉起后再探 3 拍（≤15s）
+  if [ "$up" = "1" ]; then
+     apply_route day; laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc；拉起后探活通过）"
+     return 0
+  fi
+  log "⚠️ 拉起后探活仍失败 → 不切 day 档（保持 $(route_tier_name) 档，避免切到死端点后反复 kickstart）；就绪后 watch 自动切回"
+  nlog warn "游戏本 11434 未就绪：未切 day 档" "保持 $(route_tier_name) 档（不切死端点）；游戏本恢复后 watch 自动回 day 档" --persona anna --cause "wake_up 探活 11434 失败"
+  return 0
 }
 case "$MODE" in
   quiet-on)  QU_UNTIL=$(quiet_force_default_until)
@@ -559,11 +624,23 @@ case "$MODE" in
      if [ "$gaming" = "0" ] && ! in_quiet; then
         if in_window || quiet_force_active; then
            quiet_force_active && ! in_window && log "强制安静中（quiet-on）→ 窗口外也保持 night 档 + 限频"
-           is_night_route || { [ "$hbusy" = "0" ] && route_switch_ok && apply_route night \
-              && log "窗口内 → 已切 night 档（游戏本 + 低并发 2 路 + GPU 限频）"; }
+            # ★ 2026-09-29：night 档也用游戏本 ⇒ 端点不通就别切（否则同样落到死端点）
+            if is_night_route; then :
+            elif [ "$up" != "1" ]; then log "窗口内但游戏本 11434 探活失败 → 暂不切 night 档（保持 $(route_tier_name) 档）"
+            elif [ "$hbusy" != "0" ]; then :
+            elif route_switch_ok; then apply_route night && log "窗口内 → 已切 night 档（游戏本 + 低并发 2 路 + GPU 限频）"
+            fi
            [ "$up" = "1" ] && { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || laptop_quiet_clocks; }
         else
-           is_day_route || { route_switch_ok && apply_route day && log "窗口外 → 已切回 day 档（满功率）"; }
+            # ★ 2026-09-29 先生令：切 day 前探活 11434 + 连续 2 拍粘性（详见 day_probe_tick 注释）
+            if is_day_route; then :
+            elif day_probe_tick "$up"; then
+               route_switch_ok && apply_route day && log "窗口外 → 已切回 day 档（满功率；11434 探活通过）"
+            else
+               read -r _dpok _dpfail <<<"$(day_probe_read)"
+               day_probe_warn_once
+               log "窗口外但游戏本 11434 探活未通过（连续失败 ${_dpfail} 拍，连续成功 ${_dpok}/${DAY_PROBE_STICKY}）→ 不切 day 档，保持 $(route_tier_name) 档"
+            fi
            # ★ 2026-09-27 先生令：温度限频生效中不得解锁（只能等温度 ≤CAP_RELEASE_TEMP 由温度规则解除）
            [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && ! laptop_temp_cap_active && laptop_full_clocks
         fi
