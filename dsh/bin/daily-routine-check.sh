@@ -365,5 +365,36 @@ else
     echo "- ⏭️ 明文密钥扫描：扫描器未安装（$SCAN_PY）" >> "$ROUTINE"
 fi
 
+# 8. 🚫 Google Antigravity 复活哨兵（2026-09-30 加：先生明令禁用；agy 曾被重装 ⇒ 读图时弹 Google 授权页）
+AGY_BIN="$HOME/.local/bin/agy"
+AGY_STUB_MAX=100000   # 拒绝桩约 476 B；真身约 186 MB
+AGY_ALERT=""
+if [[ -f "$AGY_BIN" ]]; then
+    AGY_SIZE=$(stat -f %z "$AGY_BIN" 2>/dev/null || echo 0)
+    [[ "$AGY_SIZE" -gt "$AGY_STUB_MAX" ]] && AGY_ALERT="真身复活（$AGY_BIN = ${AGY_SIZE} B，应为拒绝桩）"
+else
+    AGY_ALERT="拒绝桩缺失（$AGY_BIN 不存在，可能是别名/重装到别处）"
+fi
+AGY_DIR="$HOME/.gemini/antigravity-cli"
+if [[ -z "$AGY_ALERT" && -d "$AGY_DIR" ]]; then
+    AGY_RUNS=$(find "$AGY_DIR" -type f -newer "$AGY_BIN" 2>/dev/null | wc -l | tr -d ' ')
+    [[ "${AGY_RUNS:-0}" -gt 0 ]] && AGY_ALERT="隔离后 agy 又有运行痕迹（${AGY_RUNS} 个文件，见 $AGY_DIR）"
+fi
+if [[ -z "$AGY_ALERT" ]] && grep -qE '"antigravity-cli"[[:space:]]*:[[:space:]]*\{[^}]*"enabled"[[:space:]]*:[[:space:]]*true' "$HOME/.modsearch/config.json" 2>/dev/null; then
+    AGY_ALERT="modsearch 里 antigravity-cli 又被打开（应为 enabled:false）"
+fi
+if [[ -n "$AGY_ALERT" ]]; then
+    echo "- ❌ **Antigravity 禁用状态被破坏**：$AGY_ALERT" >> "$ROUTINE"
+    _AGYKEY=$(printf '%s' "$AGY_ALERT" | shasum | awk '{print $1}')
+    _AGYSTAMP="$HOME/.dsh/.agy-sentinel-notified"
+    _AGYLAST=""; [[ -f "$_AGYSTAMP" ]] && _AGYLAST=$(cat "$_AGYSTAMP")
+    if [[ "$_AGYLAST" != "$TODAY $_AGYKEY" ]]; then
+        printf '%s' "$TODAY $_AGYKEY" > "$_AGYSTAMP"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "Antigravity 禁用被破坏" "$AGY_ALERT" --component daily-routine --persona kagemusha --points "先生 2026-09-30 明令禁止 Google Antigravity" --cause "agy 真身被重装/替代，或 modsearch 引擎被重新启用" --advice "把真身挪回 ~/.local/bin/agy.disabled-YYYYMMDD 并恢复拒绝桩；读图走 modlens provider=openai" >/dev/null 2>&1 || true
+    fi
+else
+    echo "- ✅ Antigravity 禁用状态正常（拒绝桩在位、隔离后 0 运行痕迹、modsearch 仍关闭）" >> "$ROUTINE"
+fi
+
 # 输出供 agent 读取
 cat "$ROUTINE"
