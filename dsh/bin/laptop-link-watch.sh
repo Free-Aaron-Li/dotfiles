@@ -9,6 +9,8 @@
 #           实测那次是 Mac 自己的停机请求（hindsight-route.sh:800）杀了 ollama，llama-server 孤儿抱住
 #           6.8GB 显存；现由游戏本侧 ollama-vram-guard.ps1 每 3 分钟按功耗/显存自动拉起并清孤儿。
 #   ② Mac 侧故障持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
+#      ★ 2026-10-01（先生令）：若本机（Mac）自己已无外网（锚点 ping 不通），远端/叠加网不可用属预期
+#        ⇒ 归因 offline：只记日志、不 alert、不升级 critical（离线时弹「叠加网故障+重启命令」没有意义）。
 #   ③ 通信恢复 → alert「✅ 本地算力已启动」+ 算力源明细（档位/模型/端点/游戏本模型表/中断时长/归因）
 #
 # 由 launchd 每 60s 触发（com.user.laptop-link-watch，经 lib/job-run.sh --quiet 外壳）。
@@ -44,6 +46,8 @@ ESCALATE_SECS="${LINKWATCH_ESCALATE_SECS:-1800}" # Mac 侧故障持续多久 →
 NC_TIMEOUT="${LINKWATCH_NC_TIMEOUT:-5}"
 CURL_TIMEOUT="${LINKWATCH_CURL_TIMEOUT:-5}"
 EASYTIER_LOG="${LINKWATCH_EASYTIER_LOG:-/tmp/easytier.log}"
+NET_ANCHOR="${LINKWATCH_NET_ANCHOR:-223.5.5.5}"   # ★ 2026-10-01 本机外网锚点
+NET_ONLINE_CMD="${LINKWATCH_NET_ONLINE_CMD:-}"    # 测试注入：本机外网探针
 RESTART_HINT='osascript -e '"'"'do shell script "/bin/launchctl kickstart -k system/com.easytier.daemon" with administrator privileges'"'"''
 
 mkdir -p "$LOGDIR" 2>/dev/null
@@ -80,6 +84,8 @@ laptop_http_ok(){ [ -n "$LAPTOP_CMD" ] && { "$LAPTOP_CMD" >/dev/null 2>&1; retur
 peer_ok(){ [ -n "$PEER_CMD" ] && { "$PEER_CMD" >/dev/null 2>&1; return $?; }; tcp_ok "$PEER_IP" "$PEER_PORT"; }
 laptop_host_ok(){ [ -n "$LAPTOP_HOST_CMD" ] && { "$LAPTOP_HOST_CMD" >/dev/null 2>&1; return $?; }
   tcp_ok "$LAPTOP_IP" "$LAPTOP_HOST_PORT"; }
+net_online(){ [ -n "$NET_ONLINE_CMD" ] && { "$NET_ONLINE_CMD" >/dev/null 2>&1; return $?; }
+  ping -c 1 -t 2 "$NET_ANCHOR" >/dev/null 2>&1; }
 easytier_pid(){ if [ -n "$EASYTIER_CMD" ]; then "$EASYTIER_CMD" 2>/dev/null | head -1
   else pgrep -f 'easytier-core' 2>/dev/null | head -1; fi; }
 laptop_models(){ [ -n "$LAPTOP_CMD" ] && { echo "（测试注入）"; return; }
@@ -96,7 +102,8 @@ tier_label(){ case "$1" in day) echo "白天档（算力源=游戏本）";; nigh
   ;; mac) echo "本机 Mac 兜底档（算力源=本机 qwen3-4b-16k）";; *) echo "未知档";; esac; }
 attr_label(){ case "$1" in mac|mac_noproc) echo "Mac 侧叠加网故障（EasyTier 卡死 / 未运行，已重启）"
   ;; laptop) echo "游戏本主机离线（已回线）" ;;
-  ollama_off) echo "游戏本在线，ollama 服务未运行（停机后未拉起 / 孤儿 runner 占显存）" ;; *) echo "未记录" ;; esac; }
+  ollama_off) echo "游戏本在线，ollama 服务未运行（停机后未拉起 / 孤儿 runner 占显存）" ;;
+  offline) echo "本机（Mac）无外网 ⇒ 远端算力不可用属预期" ;; *) echo "未记录" ;; esac; }
 et_log_tail(){ [ "$EASYTIER_LOG" = "-" ] && { echo "（未读）"; return; }
   local t; t=$(tail -1 "$EASYTIER_LOG" 2>/dev/null | tr -d '\r' | cut -c1-160)
   echo "${t:-（读不到 /tmp/easytier.log）}"; }
@@ -142,11 +149,12 @@ do_status(){ st_load
   local pid pe host up=0 ti
   pid=$(easytier_pid); peer_ok && pe=1 || pe=0
   if laptop_http_ok; then up=1; fi; tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1 || host=0
-  local lhost=0; laptop_host_ok && lhost=1
+  local lhost=0 nonet=0; laptop_host_ok && lhost=1; net_online || nonet=1
   ti=$(tier_info)
   echo "游戏本端点 ${LAPTOP_IP}:${OLLAMA_PORT}: $( [ "$up" = 1 ] && echo 应答 || echo 不通 )（TCP 层：$( [ "$host" = 1 ] && echo 通 || echo 不通 )）"
   echo "游戏本主机 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}: $( [ "$lhost" = 1 ] && echo 通 || echo 不通 )$( [ "$up" = 0 ] && [ "$lhost" = 1 ] && echo "（主机层通而端点不通 ⇒ 只是 ollama 未运行）" )"
   echo "另一叠加网节点 ${PEER_IP}:${PEER_PORT}: $( [ "$pe" = 1 ] && echo 通 || echo 不通 )"
+  echo "本机外网（锚点 ${NET_ANCHOR}）: $( [ "$nonet" = 0 ] && echo 通 || echo 不通 )$( [ "$nonet" = 1 ] && echo "（离线 ⇒ 远端/叠加网不可用属预期，看门不告警）" )"
   echo "easytier-core pid: ${pid:-NONE}"
   echo "看门状态: ${f_state:-init}（连续失败 ${f_fail:-0} / 连续成功 ${f_ok:-0}）$( [ -n "$f_down_since" ] && echo "，中断始于 $(hm "$f_down_since")（$(fmt_dur $((NOW - $(num "$f_down_since" "$NOW") )))）" )"
   echo "上次中断归因: ${f_attr:-（无）}"
@@ -155,10 +163,11 @@ do_status(){ st_load
 
 # ---------- tick ----------
 do_tick(){ st_load
-  local pid pe up=0 host=0 lhost=0 prev esc ds dur attr
+  local pid pe up=0 host=0 lhost=0 nonet=0 prev esc ds dur attr
   pid=$(easytier_pid); peer_ok && pe=1 || pe=0
   if laptop_http_ok; then up=1; host=1; else tcp_ok "$LAPTOP_IP" "$OLLAMA_PORT" && host=1; fi
   laptop_host_ok && lhost=1
+  net_online || nonet=1
   prev="${f_state:-init}"; f_fail=$(num "$f_fail" 0); f_ok=$(num "$f_ok" 0); esc=$(num "$f_esc" 0)
   ds="$f_down_since"
 
@@ -185,17 +194,20 @@ do_tick(){ st_load
         fi
       fi
       [ -z "$pid" ] && attr=mac_noproc
+      if [ "$nonet" = 1 ] && { [ "$attr" = mac ] || [ "$attr" = mac_noproc ]; }; then attr=offline; fi   # ★ 本机离线 ⇒ 预期，不告警
       f_attr="$attr"
       if [ "$attr" = mac ] || [ "$attr" = mac_noproc ]; then
         alert_mac_fault "$pid" "$pe"
         log "⚠️ 判为 Mac 侧叠加网故障（attr=$attr，host=$host，peer=$pe）→ 已 alert"
+      elif [ "$attr" = offline ]; then
+        log "本机（Mac）无外网（锚点 ${NET_ANCHOR} 不通）⇒ 远端算力不可用属预期 → 只记日志、不告警、不升级"
       elif [ "$attr" = ollama_off ]; then
         log "游戏本在线但 ollama 未运行（主机层 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}=通、11434 不通；peer=$pe pid=${pid:-NONE}）→ 只记日志$( [ -f "$STOP_REQUESTED" ] && echo "（本地策略已请求停机 ⇒ 预期，等看门狗/route.sh 拉起）" )"
       else
         log "游戏本主机不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host，主机层=$lhost）→ 只记日志（route.sh/cloud-notice 已有播报）"
       fi
     elif [ "$prev" = down ]; then
-      if [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ -n "$ds" ] && [ $((NOW - $(num "$ds" "$NOW"))) -ge "$ESCALATE_SECS" ]; then
+      if [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ "$f_attr" != offline ] && [ -n "$ds" ] && [ $((NOW - $(num "$ds" "$NOW"))) -ge "$ESCALATE_SECS" ]; then
         escalate_mac_fault "$pid" "$(fmt_dur $((NOW - $(num "$ds" "$NOW"))))"; esc=1
         log "🔴 Mac 侧故障已持续 $(fmt_dur $((NOW - $(num "$ds" "$NOW")))) → 升级 critical"
       else
