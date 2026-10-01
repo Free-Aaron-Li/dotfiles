@@ -153,10 +153,20 @@ day_probe_warn_once(){   # 连续失败达阈值只提示一次（成功时由 d
   : > "$DAY_PROBE_WARN_MARK"
   nlog warn "游戏本 11434 探活连续失败 ${fail} 拍" "不切回 day 档（保持 $(route_tier_name) 档，避免切到死端点后反复 kickstart）；游戏本恢复后自动回 day" --persona anna --cause "游戏本离线/ollama 未起"; }
 # ★ 2026-09-26 先生令：游戏本显存不够/在玩游戏时，记忆处理**降级到本机 Mac 算力**，
-#   不再落云端（旧行为是 log「走云端」→ 直接烧钱）。判据 = 游戏本显存水位 + 游戏旗标。
-VRAM_FREE_LIMIT=1500   # MiB：超过视为游戏/其它程序占用显存
+#   不再落云端（旧行为是 log「走云端」→ 直接烧钱）。判据 = **外来显存水位**（总 − ollama 自身）+ 游戏旗标。
+VRAM_FREE_LIMIT=2000   # MiB：非 ollama 的「外来」显存（已扣掉桌面基线 ~1200-1400）超过此值才视为游戏（★ 2026-10-01：1500→2000，防浏览器等桌面占用误判）
 laptop_vram_used(){
   ssh_l 'nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits' | tr -d '\r' | head -1 | tr -dc '0-9'
+}
+# ★ 2026-10-01 先生令：判据必须看「是谁占的」。旧判据只看总显存 ⇒ 把游戏本 ollama 自己的模型
+#   （qwen3:8b + 12k KV ≈ 6850MiB）误判成「游戏在跑」，11:32 因此误降级到 Mac（已核实当时无游戏进程）。
+#   外来显存 = 总显存 − ollama/llama-server 自身占用（--query-compute-apps 逐进程取；取不到按 0 计）。
+#   ⚠️ 本机实测：Windows nvidia-smi 逐进程显存全是 [N/A] ⇒ 不能按进程名扣。改用游戏本侧助手脚本
+#   C:\Users\test_\ollama-vram-split.ps1：own = /api/ps 的 size_vram 之和；API 不通但 ollama/llama-server
+#   进程在 ⇒ own = 总量 − 1200MiB 基线（即「卡住的自家 runner」而非游戏）。输出：总 自身 外来(MiB)
+laptop_vram_split(){
+  ssh_l 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\test_\ollama-vram-split.ps1' 2>/dev/null \
+    | tr -d '\r' | tr -s ' ' | head -1
 }
 # ★ 2026-09-27 先生令 A（白天必须回归 Windows 自动调度）：强制安静不再无限期。
 #   标记首行 = 到期 epoch（默认下一个 WIN_END 点，即 ${WIN_END}:00）；到点自动清除并交还风扇/GPU/路由。
@@ -740,13 +750,14 @@ case "$MODE" in
              exit 0 ;;
         esac
         # ★ 2026-09-26 先生令：玩游戏/显存被占时绝不抢显存拉起游戏本，改走本机 Mac 算力
-        vram=$(laptop_vram_used)
-        if [ -n "$vram" ] && [ "$vram" -gt "$VRAM_FREE_LIMIT" ] 2>/dev/null; then
-           log "游戏本显存被占用（${vram}MiB > ${VRAM_FREE_LIMIT}MiB，游戏在跑）→ 不拉起，降级走本机 Mac 算力"
+        read -r vram own foreign gpuutil <<<"$(laptop_vram_split)"
+        if [ -n "$foreign" ] && [ "$foreign" -gt "$VRAM_FREE_LIMIT" ] 2>/dev/null; then
+           log "游戏本显存被外来进程占用（总 ${vram:-?}MiB − ollama 自身 ${own}MiB = 外来 ${foreign}MiB > ${VRAM_FREE_LIMIT}MiB，GPU util ${gpuutil:-?}%，游戏在跑）→ 不拉起，降级走本机 Mac 算力"
            laptop_full_clocks   # ★ 同上：游戏/显存被占 → 解除限频
            fallback_to_local
            exit 0
         fi
+        [ -n "$foreign" ] && log "游戏本显存 ${vram:-?}MiB（其中 ollama 自身 ${own:-0}MiB，外来 ${foreign}MiB ≤ ${VRAM_FREE_LIMIT}MiB，util ${gpuutil:-?}%）→ 不视为游戏，继续拉起"
         laptop_nostart_clear
         if ssh_l 'schtasks /Run /TN ollama-day-start' >/dev/null 2>&1; then
            log "会话活跃（会话 ${sidle}s / 先生 ${uidle}s / hindsight待办 ${hbusy}，显存 ${vram:-?}MiB）→ 已请求游戏本启动"
