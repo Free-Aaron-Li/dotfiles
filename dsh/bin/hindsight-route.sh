@@ -16,7 +16,13 @@ MODE="${1:-status}"
 GPU_CAPPED=""; [ -f "$HOME/.dsh/laptop-gpu-capped" ] && GPU_CAPPED=1
 PROF="$HOME/.hindsight/profiles"; ROUTE="$PROF/routes"; ENV="$PROF/coding-agent.env"
 LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
-IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER=300
+# ★ 2026-10-06 先生令（起因：先生问「为什么本地算力抖动如此厉害？」→ 裁定「停机阈值 300s → 1800s」）：
+#   原 STOP_AFTER=300 ⇒ 先生等 agent 干活的 5 分钟里既无新消息、Hindsight 又恰好无待办 ⇒ 停游戏本，
+#   随后 Hindsight 任务到达就撞上死端点 ⇒ cloud-notice 播报「本地算力抖动」（30 天内 31 条、20 个窗口；
+#   2026-10-06 13:40:05 停 → 13:41:09 生效 → 13:42:16 告警，先生 13:42:46 询问）。
+#   拉起成本（约 1 分钟冷启动 + 连接池陈旧需 kickstart 清池）远大于空闲多留 25 分钟的电费（空闲 14–37W），
+#   且游戏判据已排除 ollama 自身显存 ⇒ 常驻不再影响先生玩游戏。故与 IDLE_LIMIT 对齐为 1800s。
+IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER="${LAPTOP_STOP_AFTER:-1800}"
 # 安静档当前 GPU 上限（MHz）：热-负载联动会在 900/780/660/560 之间调档（先生令：声音优先 ⇒ 过热降算力）
 GPU_CAP_FILE="$HOME/.dsh/laptop-gpu-cap-mhz"
 # ★ 2026-09-27 先生令（限频门槛，原话）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
@@ -52,7 +58,7 @@ QUIET_FILE="$HOME/.dsh/laptop-quiet-until"
 QUIET_FORCE="$HOME/.dsh/laptop-quiet-force"
 # watch 启停判据（2026-09-21 修正）：
 #   启动 = 会话活跃（会话日志 mtime < ACTIVE_LIMIT）**或** 先生有新消息
-#   停机 = 会话与先生**双双**空闲 ≥ STOP_AFTER 才停
+#   停机 = 会话与先生**双双**空闲 ≥ STOP_AFTER 才停（2026-10-06 先生令：300s → 1800s，理由见第 19 行注释）
 #   修正原因：原判据只看先生消息、60s 即停，长任务（agent 连续工具活动、先生无新消息）里
 #   必然误停游戏本，hindsight retain/reflect 只能落云端并计费。2026-09-19「只看先生的消息」
 #   保留为启动侧的兜底信号，但不再单独驱动停机。
