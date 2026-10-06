@@ -23,6 +23,12 @@ LOG="$HOME/.dsh/hindsight-route.log"; LAPTOP="test_@10.10.10.13"
 #   拉起成本（约 1 分钟冷启动 + 连接池陈旧需 kickstart 清池）远大于空闲多留 25 分钟的电费（空闲 14–37W），
 #   且游戏判据已排除 ollama 自身显存 ⇒ 常驻不再影响先生玩游戏。故与 IDLE_LIMIT 对齐为 1800s。
 IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER="${LAPTOP_STOP_AFTER:-1800}"
+# ★ 2026-10-06 先生令（先生原话：「mac 功耗严重问题基本上都是 mac 本地算力被调用导致的」→ 裁定「焊死」）：
+#   MAC_LOCAL_COMPUTE=0（默认）⇒ 游戏模式 / 游戏本显存被占需要「降级」时，**绝不**拉起 Mac 本机
+#   qwen3-4b-16k（127.0.0.1:11434，16k 上下文；日志实证单次请求 n_tokens=10785，会把 Mac CPU/GPU 拉满）。
+#   改为暂停 hindsight daemon：本机零推理、绝不落云端，记忆处理排队，游戏结束由既有恢复块自动拉起。
+#   要恢复旧的「降级走本机 Mac 算力」：用 LAPTOP_MAC_LOCAL=1 跑 watch（或把本行默认改成 1）。
+MAC_LOCAL_COMPUTE="${LAPTOP_MAC_LOCAL:-0}"
 # 安静档当前 GPU 上限（MHz）：热-负载联动会在 900/780/660/560 之间调档（先生令：声音优先 ⇒ 过热降算力）
 GPU_CAP_FILE="$HOME/.dsh/laptop-gpu-cap-mhz"
 # ★ 2026-09-27 先生令（限频门槛，原话）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
@@ -198,6 +204,11 @@ quiet_force_sweep(){           # watch 每拍调用；幂等，无标记零开�
   return 0
 }
 mac_local_ready(){
+  # ★ 2026-10-06 先生令：Mac 本机算力已焊死 ⇒ 一律视为不可用，调用方走「停 daemon」的零推理路径
+  if [ "$MAC_LOCAL_COMPUTE" != "1" ]; then
+     log "Mac 本机算力已焊死（MAC_LOCAL_COMPUTE=0，先生令 2026-10-06）→ 视为不可用"
+     return 1
+  fi
   curl -s -o /dev/null -m 3 http://127.0.0.1:11434/api/version && return 0
   local dom="gui/$(id -u)/com.user.ollama.serve" i
   # 路径 1：launchd 作业（常态不常驻 ⇒ 需要时 enable + bootstrap + kickstart）
@@ -263,7 +274,23 @@ route_switch_ok(){   # 路由切换防抖 300s，避免游戏开关导致 daemon
   if [ $((now_ts - last)) -lt 300 ]; then log "档位切换防抖中（<300s）→ 跳过"; return 1; fi
   echo "$now_ts" > "$HOME/.dsh/.hindsight-last-route"; return 0
 }
+pause_daemon_no_local(){   # ★ 2026-10-06 先生令：焊死 Mac 本机算力后的降级动作——本机零推理、绝不落云端
+  if [ ! -f "$HOME/.dsh/hindsight-daemon-paused" ]; then
+     launchctl disable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+     launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
+     : > "$HOME/.dsh/hindsight-daemon-paused"
+     log "降级（游戏/显存被占）但 Mac 本机算力已焊死（先生令）→ 已停 hindsight daemon：本机零推理、不落云端，记忆处理排队到游戏结束"
+     nlog warn "降级：已停 hindsight daemon（本机零推理）" "先生玩游戏 / 游戏本显存被占；Mac 本机算力已按先生令焊死 ⇒ 记忆处理排队，退出游戏后自动恢复" --persona anna --cause "MAC_LOCAL_COMPUTE=0（2026-10-06 先生令：Mac 功耗问题源自本机算力被调用）" --advice "要恢复旧行为：LAPTOP_MAC_LOCAL=1 后跑 watch"
+  fi
+  return 0
+}
 fallback_to_local(){   # 降级：切 mac 档（纯本机 Mac qwen3-4b-16k；★ 2026-09-26 改：不再用 night 档，
+  # ★ 2026-10-06 先生令：焊死 ⇒ 降级不再拉起 Mac 算力，改为暂停 daemon（本机零推理）
+  if [ "$MAC_LOCAL_COMPUTE" != "1" ]; then
+     log "降级请求本机 Mac 算力，但已按先生令焊死（MAC_LOCAL_COMPUTE=0）→ 改停 daemon"
+     pause_daemon_no_local
+     return 0
+  fi
   is_mac_route && { log "已在本机 Mac 算力档，跳过切换"; return 0; }   # night 档已改成游戏本算力，
   mac_local_ready || return 1                                        # 拿它当「别碰游戏本」的档会反向抢显存）
   route_switch_ok || return 0
@@ -709,8 +736,8 @@ case "$MODE" in
            launchctl disable "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
            launchctl bootout  "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
            : > "$HOME/.dsh/hindsight-daemon-paused"
-           log "游戏模式（先生桌面开关）→ Mac ollama 不可用 ⇒ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
-           nlog warn "游戏模式：已停 hindsight daemon" "桌面开关检测到游戏模式；本机 Mac ollama 拉起失败 ⇒ daemon 停用，记忆处理暂停（不会改走云端）" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在；mac_local_ready 失败" --advice "退出游戏后自动恢复；也可手动跑 hindsight-route.sh watch"
+           log "游戏模式（先生桌面开关）→ 本机 Mac 算力不可用或已焊死（MAC_LOCAL_COMPUTE=${MAC_LOCAL_COMPUTE}）⇒ 已停 hindsight daemon 并让出游戏本：本机零推理，显存/CPU 全留给游戏"
+           nlog warn "游戏模式：已停 hindsight daemon" "桌面开关检测到游戏模式；本机 Mac 算力不可用或已按先生令焊死 ⇒ daemon 停用，记忆处理暂停（不会改走云端）" --persona anna --cause "游戏本桌面开关 ollama-pause.flag 存在；mac_local_ready 失败或 MAC_LOCAL_COMPUTE=${MAC_LOCAL_COMPUTE}" --advice "退出游戏后自动恢复；要恢复旧的本机算力降级：LAPTOP_MAC_LOCAL=1"
         fi
         exit 0
      fi
