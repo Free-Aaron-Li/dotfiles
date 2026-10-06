@@ -4,11 +4,15 @@
 #   ① 与游戏本通信中断（连续 FAIL_CONFIRM 拍探不通 10.10.10.13:11434）
 #        · 另一台叠加网节点也不通 / easytier-core 不在 ⇒ 归因「Mac 侧叠加网故障」→ alert（kagemusha）
 #        · 另一台节点还通 + 游戏本主机层（SSH 22）不通 ⇒ 归因「游戏本主机离线」→ 只记日志
-#        · 另一台节点还通 + 游戏本主机层通 ⇒ 归因「游戏本在线但 ollama 未运行」→ 只记日志
+#        · 另一台节点还通 + 游戏本主机层通 ⇒ 归因「游戏本在线但 ollama 未运行（ollama_off）」→ 只记日志
 #          ★ 2026-09-30（先生令）：此前只有 ollama 层探针，会把「ollama 没起来」误报成「游戏本离线」。
 #           实测那次是 Mac 自己的停机请求（hindsight-route.sh:800）杀了 ollama，llama-server 孤儿抱住
 #           6.8GB 显存；现由游戏本侧 ollama-vram-guard.ps1 每 3 分钟按功耗/显存自动拉起并清孤儿。
-#   ② Mac 侧故障持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
+#          ★ 2026-10-05（先生令）：升级 critical 的条件此前漏排除 ollama_off ⇒ 归因明明是
+#           「游戏本在线、ollama 未运行」，通知却硬编码成「🔴 Mac 侧叠加网仍未恢复 / Mac 这侧断网」，
+#           与事实相反（先生 23:34 收到的正是这条）。现：① ollama_off 永不升级 critical
+#           （本地策略停机只记日志，非策略停机发一次 info）；② 升级文案按归因分流。
+#   ② Mac 侧叠加网故障（仅归因 mac/mac_noproc）持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
 #      ★ 2026-10-01（先生令）：若本机（Mac）自己已无外网（锚点 ping 不通），远端/叠加网不可用属预期
 #        ⇒ 归因 offline：只记日志、不 alert、不升级 critical（离线时弹「叠加网故障+重启命令」没有意义）。
 #   ③ 通信恢复 → alert「✅ 本地算力已启动」+ 算力源明细（档位/模型/端点/游戏本模型表/中断时长/归因）
@@ -118,13 +122,26 @@ alert_mac_fault(){ local pid="$1" pe="$2" tier
     --cause "EasyTier 进程可能卡死（2026-09-27 08:35 那次：进程活着、0% CPU、13 分钟零日志、重连计数冻结在 1428）" \
     --advice "重启一条命令即可（会弹管理员授权框）：${RESTART_HINT}" ; }
 
-escalate_mac_fault(){ local pid="$1" dur="$2"
-  nlog critical "🔴 Mac 侧叠加网仍未恢复" \
-    "Mac 这侧断网已持续 ${dur}，本地算力一直跑本机兜底（游戏本算力用不上）" \
-    --persona kagemusha \
-    --points "easytier-core pid=${pid:-（未运行）}；见 ~/.dsh/logs/laptop-link-watch.log；先前那条 alert 里的重启命令可直接粘到终端" \
-    --cause "Mac 侧叠加网故障持续未恢复（多为 EasyTier 卡死且无自动重启）" \
-    --advice "执行：${RESTART_HINT}" ; }
+escalate_mac_fault(){ local pid="$1" dur="$2" attr="${3:-mac}"
+  # ★ 2026-10-05 先生令：升级文案必须按归因分流。此前文案硬编码「Mac 侧叠加网」，
+  #   而升级条件漏排除 ollama_off ⇒ 归因明明是「游戏本在线、ollama 未运行」，
+  #   通知却写成「Mac 这侧断网」，与事实相反（先生 2026-10-05 23:34 收到的正是这条）。
+  case "$attr" in
+    mac|mac_noproc)
+      nlog critical "🔴 Mac 侧叠加网仍未恢复" \
+        "Mac 这侧断网已持续 ${dur}，本地算力一直跑本机兜底（游戏本算力用不上）" \
+        --persona kagemusha \
+        --points "easytier-core pid=${pid:-（未运行）}；见 ~/.dsh/logs/laptop-link-watch.log；先前那条 alert 里的重启命令可直接粘到终端" \
+        --cause "Mac 侧叠加网故障持续未恢复（多为 EasyTier 卡死且无自动重启）" \
+        --advice "执行：${RESTART_HINT}" ;;
+    *)
+      nlog critical "🔴 远端本地算力持续不可用（归因 ${attr}）" \
+        "已持续 ${dur}；归因=${attr}（$(attr_label "$attr")）——不是 Mac 侧叠加网断线" \
+        --persona kagemusha \
+        --points "游戏本 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}（主机层）/ ${LAPTOP_IP}:${OLLAMA_PORT}（ollama 层）；见 ~/.dsh/logs/laptop-link-watch.log" \
+        --cause "归因 ${attr}：$(attr_label "$attr")" \
+        --advice "游戏本主机在线时可用：ssh test_@${LAPTOP_IP} 'schtasks /Run /TN ollama-day-start'（会话活跃时 route.sh 也会自动拉起）" ;;
+  esac; }
 
 announce_recovery(){ local dur="$1" pid="$2" pe="$3" ds="$4"
   local ti tier model url label why
@@ -204,12 +221,38 @@ do_tick(){ st_load
       elif [ "$attr" = ollama_off ]; then
         log "游戏本在线但 ollama 未运行（主机层 ${LAPTOP_IP}:${LAPTOP_HOST_PORT}=通、11434 不通；peer=$pe pid=${pid:-NONE}）→ 只记日志$( [ -f "$STOP_REQUESTED" ] && echo "（本地策略已请求停机 ⇒ 预期，等看门狗/route.sh 拉起）" )"
       else
-        log "游戏本主机不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host，主机层=$lhost）→ 只记日志（route.sh/cloud-notice 已有播报）"
+        if [ "$host" = 1 ]; then
+          log "游戏本 11434 端口可连、但 HTTP 探针无应答（ollama 过载/卡住；主机层=$lhost）→ 只记日志、不升级"
+        else
+          log "游戏本主机不可达（另一叠加网节点仍通 ⇒ 游戏本自身离线；ollama 层=$host，主机层=$lhost）→ 只记日志（route.sh/cloud-notice 已有播报）"
+        fi
       fi
     elif [ "$prev" = down ]; then
-      if [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ "$f_attr" != offline ] && [ -n "$ds" ] && [ $((NOW - $(num "$ds" "$NOW"))) -ge "$ESCALATE_SECS" ]; then
-        escalate_mac_fault "$pid" "$(fmt_dur $((NOW - $(num "$ds" "$NOW"))))"; esc=1
-        log "🔴 Mac 侧故障已持续 $(fmt_dur $((NOW - $(num "$ds" "$NOW")))) → 升级 critical"
+      local dsecs; dsecs=$((NOW - $(num "$ds" "$NOW")))
+      if [ "$f_attr" = ollama_off ]; then
+        # ★ 2026-10-05 先生令：归因「游戏本在线、ollama 未运行」＝空闲停机的预期状态，
+        #   绝不升级 critical、绝不复用「Mac 侧叠加网」文案。此前第 223 行只排除了 laptop/offline，
+        #   漏了 ollama_off ⇒ 先生每次落到本机兜底都收到一条说「Mac 这侧断网」的假告警。
+        #   策略停机（route.sh 写了 $STOP_REQUESTED）只记日志；非策略停机才发一次 info。
+        if [ "$esc" != 1 ] && [ -n "$ds" ] && [ "$dsecs" -ge "$ESCALATE_SECS" ]; then
+          if [ -f "$STOP_REQUESTED" ]; then
+            log "游戏本 ollama 未运行已持续 $(fmt_dur $dsecs)（本地策略已请求停机 ⇒ 预期，等会话活跃时自动拉起）→ 不告警、不升级"
+          else
+            nlog info "游戏本 ollama 未运行（已 $(fmt_dur $dsecs)）" \
+              "游戏本主机在线（${LAPTOP_IP}:${LAPTOP_HOST_PORT}=通）但 11434 不通 ⇒ 是「停机后未拉起」，不是 Mac 断网、也不是游戏本离线" \
+              --persona kagemusha \
+              --points "见 ~/.dsh/logs/laptop-link-watch.log；route.sh 会在会话活跃时 schtasks 拉起" \
+              --cause "游戏本 ollama 未运行（空闲停机后未拉起 / 孤儿 runner 占显存）" \
+              --advice "会话活跃时 route.sh 自动拉起；也可手动：ssh test_@${LAPTOP_IP} 'schtasks /Run /TN ollama-day-start'"
+            log "游戏本 ollama 未运行已持续 $(fmt_dur $dsecs)（非策略停机）→ 已发 info（不升级 critical）"
+          fi
+          esc=1
+        else
+          log "仍不通（第 ${f_fail} 拍失败，归因 ${f_attr:-未知}）"
+        fi
+      elif [ "$esc" != 1 ] && [ "$f_attr" != laptop ] && [ "$f_attr" != offline ] && [ -n "$ds" ] && [ "$dsecs" -ge "$ESCALATE_SECS" ]; then
+        escalate_mac_fault "$pid" "$(fmt_dur $dsecs)" "$f_attr"; esc=1
+        log "🔴 远端本地算力不可用（归因 ${f_attr}）已持续 $(fmt_dur $dsecs) → 升级 critical"
       else
         log "仍不通（第 ${f_fail} 拍失败，归因 ${f_attr:-未知}）"
       fi
