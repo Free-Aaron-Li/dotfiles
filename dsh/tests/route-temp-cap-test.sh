@@ -8,6 +8,9 @@
 #     ⇒ ★ 冷却观察窗（先生 2026-09-27 批准）：解锁后 CAP_RECOOL_SECS 内若又升到 ≥76℃
 #        （实现默认 600→1200s；本套测试**固定 600** 以保住 T9–T11 的时间轴，另单独校验默认值字面量）
 #        ⇒ 立刻回到刚解锁的档次（不必再等 30 分钟）；窗口过期则回到常规则
+#     ⇒ ★ 回档后滞后规则（先生 2026-09-29「可以」批准，T12/T17）：一旦发生窗口内回档，则其后 CAP_RECOOL_SECS
+#        内**不再解锁**（保持 900MHz），窗口到期才重新试探满速 —— 消除 2026-09-29 夜间实测到的
+#        「解锁 60s ⇒ 83–84℃ ⇒ 回档 ⇒ 又降温解锁」每分钟横跳（解锁试探零收益）。
 #     ⇒ ★ 白天快速档（先生 2026-09-28「可以，白天本身环境温度就高」）：白天（不在安静窗口且未强制安静）
 #        ≥CAP_FAST_TEMP(83℃) **连续** CAP_FAST_AFTER_SECS(300s) ⇒ 不等 30 分钟直接降一档；夜里只走 30 分钟规则。
 #        tick 第 5 参 = 白天档，缺省 0（= 夜里语义）以保住 T1–T12 的时间轴；T13–T16 显式传 1 验证白天通道。
@@ -62,10 +65,14 @@ reset_all(){ rm -f "$LAPTOP_CAP_STATE" "$LAPTOP_CAP_MARK" "$HOME_T/.dsh/laptop-g
 # tick <温度> <now> [gaming=0] [窗口内=0]   —— 窗口/强制安静用覆盖函数固定，避免测试受真实时钟影响
 tick(){ local t="$1" n="$2" g="${3:-0}" w="${4:-0}" d="${5:-0}"
   ( export FAKE_TEMP="$t" LAPTOP_FAKE_NOW="$n" LAPTOP_TEMP_CAP_ENABLE=1
+    # ★ 2026-10-11：T1–T17 用「白天基线=0」保持旧语义；T18 显式 TEST_DAY_CAP=900 验证新令
+    export LAPTOP_DAY_CAP="${TEST_DAY_CAP:-0}"
     source "$TMP/funcs.sh" >/dev/null 2>&1
     in_window(){ [ "$w" = "1" ]; }
     quiet_force_active(){ [ "$w" = "1" ]; }
     laptop_temp_cap_tick 1 "$g" "$d" ) >/dev/null 2>&1; }
+dayclocks(){ ( export LAPTOP_FAKE_NOW=0 LAPTOP_DAY_CAP="${TEST_DAY_CAP:-900}"
+    source "$TMP/funcs.sh" >/dev/null 2>&1; laptop_day_clocks ) >/dev/null 2>&1; }
 say(){ echo; echo "── $1"; }
 
 echo "== route.sh 温度限频回归（先生令：连续 30 分钟才降频 / ≤75℃ 才恢复）=="
@@ -185,19 +192,30 @@ chk "游戏 ⇒ 状态文件清空（观察窗一并失效）" "$([ -f "$LAPTOP_
 tick 79 62300                         # 退出游戏后又升温：没有观察窗 ⇒ 需重新等 30 分钟
 chk "观察窗失效后不立刻回档" "$(marker)" "none"
 
-# ---------- T12：同档重复回档只记日志、不再重复播报（先生 2026-09-27「反复横跳」） ----------
-say "T12 窗口内同档重复回档 ⇒ 不重复播报"
+# ---------- T12：回档后观察窗内不再解锁（先生 2026-09-29「可以」批准） ----------
+say "T12 回档后窗口内不解锁 ⇒ 不再每分钟横跳；同档回档守卫仍在"
 reset_all
 tick 80 100000; tick 80 101800        # 连续 30 分钟 ⇒ 限 900
-tick 74 102000; tick 74 102100        # 解锁 ⇒ 开观察窗
+tick 74 102000; tick 74 102100        # 解锁 ⇒ 开观察窗（rgc=1）
 tick 79 102200                        # 第一次窗口内回档 ⇒ 播报，并记下档位/时间
 chk "首次回档已播报（记档位 900）" "$(stget recool_notify_mhz)" "900"
 chk "首次回档已播报（记时间 102200）" "$(stget recool_notify_at)" "102200"
-tick 74 102400; tick 74 102500        # 又降温解锁 ⇒ 重开观察窗
-chk "二次解锁重开观察窗" "$(stget recool_until)" "$((102500+RECOOL))"
-tick 79 102600                        # 距上次播报仅 400s(<${RECOOL}) 且同档 ⇒ 只记日志
+tick 74 102400; tick 74 102500        # ★ 新规则：回档后 600s 内降温 2 拍也不解锁
+chk "回档后窗口内降温 2 拍 ⇒ 保持 900（不解锁）" "$(marker)" "900"
+chk "回档后窗口内未再下发 -rgc（仍为首次那 1 次）" "$(rgc)" "1"
+chk "日志含『保持 900MHz 不解锁』" "$(linlog '保持 900MHz 不解锁')" "1"
+tick 74 102700                        # 仍在窗口（102200+600=102800）
+chk "窗口未到期仍不解锁" "$(marker)" "900"
+chk "窗口内反复降温不再解锁" "$(rgc)" "1"
+tick 74 102900                        # 已到期 ⇒ 允许重新试探满速
+chk "窗口到期 ⇒ 重新解锁" "$(marker)" "none"
+chk "此时累计 -rgc = 2" "$(rgc)" "2"
+# ★ 同档重复回档守卫（先生 2026-09-27「反复横跳」）——滞后规则下自然路径已难触发，改用手造状态验证该分支
+reset_all
+printf 'hot_since=\nstep=0\ncool_ticks=0\nstep_since=\nlast_temp=0\nfast_since=\nrecool_until=200900\nrecool_step=1\nrecool_notify_mhz=900\nrecool_notify_at=200400\n' > "$LAPTOP_CAP_STATE"
+tick 79 200500                        # 距上次播报仅 100s(<${RECOOL}) 且同档 ⇒ 只记日志
 chk "同档重复回档只记日志" "$(linlog '与上一轮同档')" "1"
-chk "重复回档不刷新播报时间戳" "$(stget recool_notify_at)" "102200"
+chk "重复回档不刷新播报时间戳" "$(stget recool_notify_at)" "200400"
 chk "实现默认观察窗 = 1200s" "$(grep -c 'LAPTOP_CAP_RECOOL_SECS:-1200' "$ROUTE")" "1"
 
 # ---------- T13：白天快速档（先生 2026-09-28「可以，白天本身环境温度就高」） ----------
@@ -241,8 +259,63 @@ tick 83 500599 0 0 1
 chk "打断后重新连续 299s 仍不降档" "$(marker)" "none"
 tick 83 500600 0 0 1
 chk "打断后重新连续 300s ⇒ 降档（900MHz）" "$(marker)" "900"
+# ---------- T17：现场横跳场景回归（2026-09-29 20:43–20:50 实测日志） ----------
+say "T17 现场横跳：回档后 ${RECOOL}s 内保持 900MHz，不再每 2 分钟解锁"
+reset_all
+tick 80 3000000; tick 80 3001800      # 连续 30 分钟 ⇒ 限 900
+tick 74 3002000; tick 74 3002100      # 解锁 ⇒ 观察窗至 3002700（rgc=1）
+chk "首次解锁（满速）" "$(marker)" "none"
+tick 79 3002200                       # 解锁后 60s 又升到 79℃ ⇒ 窗口内回档，记时间 3002200
+chk "窗口内回档（锁回 900MHz）" "$(marker)" "900"
+for t in 3002400 3002500 3002600 3002700; do tick 74 "$t"; done
+chk "回档后 ${RECOOL}s 内反复降温 ⇒ 一直保持 900（不解锁）" "$(marker)" "900"
+chk "横跳期间只解锁过 1 次（-rgc=1）" "$(rgc)" "1"
+chk "日志含『保持 900MHz 不解锁』" "$(linlog '保持 900MHz 不解锁')" "1"
+tick 74 3002800; tick 74 3002900      # 距回档 700s ≥ ${RECOOL} 且满 2 拍 ⇒ 允许重新试探满速
+chk "窗口到期 ⇒ 重新解锁试探" "$(marker)" "none"
+chk "累计 -rgc = 2（一整个窗口只试探一次）" "$(rgc)" "2"
+
+
+# ---------- T18：白天也限频（先生 2026-10-11 令「让它常驻 + 白天也限频」） ----------
+say "T18 白天基线上限 900MHz：阶梯从 780 起、降温后回基线而不 -rgc、函数幂等、0=关闭"
+# 18a 白天下限生效：白天阶梯不再有「900」这一档（基线已常驻）⇒ 白天快速档直接到 780
+export TEST_DAY_CAP=900
+reset_all
+tick 83 700000 0 0 1
+tick 83 700300 0 0 1
+chk "T18a 白天 83℃ 连续 300s ⇒ 直接降到 780（跳过与基线同档的 900）" "$(marker)" "780"
+chk "T18a 已下发 -lgc 780" "$(lgc 780)" "1"
+chk "T18a 未下发 -lgc 900（基线由 laptop_day_clocks 负责）" "$(lgc 900)" "0"
+# 18b 降温恢复：白天不再 -rgc 满速，而是回到基线 900
+tick 74 700400 0 0 1; tick 74 700500 0 0 1
+chk "T18b 降温 2 拍 ⇒ 已回到白天基线 900" "$(capf)" "900"
+chk "T18b 未下发 -rgc（白天不再放开满速）" "$(rgc)" "0"
+chk "T18b 温度限频标记已清（基线不算温度限频）" "$(marker)" "none"
+chk "T18b 日志记『回到白天基线上限』" "$(linlog '回到白天基线上限')" "1"
+# 18c 幂等：cap 文件已是基线且标记在 ⇒ 第二次调用零 ssh
+reset_all
+: > "$FAKE_SSH_LOG"
+dayclocks; N1=$(wc -l < "$FAKE_SSH_LOG" | tr -d ' ')
+dayclocks; N2=$(wc -l < "$FAKE_SSH_LOG" | tr -d ' ')
+chk "T18c 首次 laptop_day_clocks 下发 1 条 ssh" "$N1" "1"
+chk "T18c 第二次幂等零 ssh（watch 每分钟调用不白 ssh）" "$N2" "1"
+chk "T18c cap 文件 = 900" "$(capf)" "900"
+# 18d 关闭本令（LAPTOP_DAY_CAP=0）⇒ 回到老行为：解锁满速
+export TEST_DAY_CAP=0
+echo 780 > "$HOME_T/.dsh/laptop-gpu-cap-mhz"; : > "$HOME_T/.dsh/laptop-gpu-capped"; : > "$FAKE_SSH_LOG"
+dayclocks
+chk "T18d 令关闭 ⇒ 下发 -rgc 解锁" "$(rgc)" "1"
+chk "T18d 令关闭 ⇒ 锁频标记清空" "$([ -f "$HOME_T/.dsh/laptop-gpu-capped" ] && echo exists || echo gone)" "gone"
+# 18e 先生游戏 ⇒ 白天基线也必须放开
+export TEST_DAY_CAP=900
+reset_all
+echo 900 > "$HOME_T/.dsh/laptop-gpu-cap-mhz"; : > "$HOME_T/.dsh/laptop-gpu-capped"
+tick 90 800000 1 0 1
+chk "T18e 游戏 ⇒ 下发 -rgc 恢复满速" "$([ "$(rgc)" -ge 1 ] && echo yes || echo no)" "yes"
+chk "T18e 游戏 ⇒ 基线标记清除" "$([ -f "$HOME_T/.dsh/laptop-gpu-capped" ] && echo exists || echo gone)" "gone"
+chk "T18e 实现默认白天下限 900（LAPTOP_DAY_CAP:-900）" "$(grep -c 'LAPTOP_DAY_CAP:-900' "$ROUTE")" "1"
+unset TEST_DAY_CAP
 
 
 echo
-echo "== 结果：通过 $PASS / 失败 $FAIL =="
 [ "$FAIL" = "0" ] || exit 1

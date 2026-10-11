@@ -31,6 +31,13 @@ IDLE_LIMIT=1800; WIN_START=0; WIN_END=9; ACTIVE_LIMIT=60; STOP_AFTER="${LAPTOP_S
 MAC_LOCAL_COMPUTE="${LAPTOP_MAC_LOCAL:-0}"
 # 安静档当前 GPU 上限（MHz）：热-负载联动会在 900/780/660/560 之间调档（先生令：声音优先 ⇒ 过热降算力）
 GPU_CAP_FILE="$HOME/.dsh/laptop-gpu-cap-mhz"
+# ★ 2026-10-11 先生令（先生问「游戏本为什么现在功耗这么大？我没有打游戏，是在处理什么吗？」
+#   → 裁定「让它常驻 + 白天也限频」）：白天（窗口外、非强制安静）也把 GPU 上限压在安静档基线
+#   DAY_CLOCK_CAP（默认 900MHz，与夜里同档），只有「先生游戏」时才完全放开（laptop_full_clocks）。
+#   动机：白天间隔任务每次都冷加载 5.5GB 模型 → 满载瞬时升温（2026-10-11 实测 12:59:24 83℃、01:00:32 85℃），
+#   而白天原来的行为是常驻满速（watch 每分钟 -rgc 解锁）。0 = 关闭本令、回到老的「白天满速」行为。
+DAY_CLOCK_CAP="${LAPTOP_DAY_CAP:-900}"
+case "$DAY_CLOCK_CAP" in 0|900|780|660|560) ;; *) DAY_CLOCK_CAP=900 ;; esac   # 只允许阶梯内取值（与看门狗补锁口径一致）
 # ★ 2026-09-27 先生令（限频门槛，原话）：「限频是在温度连续跑超过30分钟后在执行降频，降温门槛为温度小于等于75摄氏度」
 #   ⇒ 唯一的算力降档权威 = laptop_temp_cap_tick()：GPU ≥ CAP_TRIGGER_TEMP(76℃) **连续** CAP_AFTER_SECS(1800s)
 #     才降一档（900→780→660→560，每再连续 30 分钟再降一档）；≤ CAP_RELEASE_TEMP(75℃) 连续
@@ -324,6 +331,22 @@ laptop_full_clocks(){ ssh_l 'nvidia-smi -rgc' >/dev/null 2>&1
   rm -f "$HOME/.dsh/laptop-gpu-capped" "$GPU_CAP_FILE" "$HOME/.dsh/.gpu-cap-streak"
   # 解锁 GPU 的同时把风扇交还 EC/OEM 曲线（脚本内「无标记秒退」，热路径零 ssh）
   "$HOME/.files/dsh/bin/laptop-fan.sh" auto >/dev/null 2>&1 || true; }
+# ★ 2026-10-11 先生令（白天也限频）：白天档的「默认上限」= DAY_CLOCK_CAP（默认 900MHz，同夜里安静档）。
+#   幂等：cap 文件已是基线且标记在 ⇒ 零 ssh 秒退（watch 每分钟调用，避免白 ssh）；
+#   温度限频阶梯仍可在此基础上继续往下压（见 laptop_temp_cap_tick 的 CAP_LADDER_EFF）。
+laptop_day_clocks(){
+  if [ "$DAY_CLOCK_CAP" = "0" ]; then   # 令已关闭 ⇒ 保持老行为：白天满速（仅在确有锁频标记时才去解锁）
+    { [ -f "$HOME/.dsh/laptop-gpu-capped" ] || [ -f "$GPU_CAP_FILE" ]; } && laptop_full_clocks
+    return 0
+  fi
+  local cur; cur=$(cat "$GPU_CAP_FILE" 2>/dev/null || true)
+  [ "$cur" = "$DAY_CLOCK_CAP" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && return 0
+  ssh_l "nvidia-smi -lgc 210,$DAY_CLOCK_CAP" >/dev/null 2>&1 || return 1
+  : > "$HOME/.dsh/laptop-gpu-capped"; echo "$DAY_CLOCK_CAP" > "$GPU_CAP_FILE"
+  log "白天限频：已设游戏本 GPU 上限 ${DAY_CLOCK_CAP}MHz（先生 2026-10-11 令：白天也限频；LAPTOP_DAY_CAP=0 可关）"
+  # 白天风扇仍交还 EC（安静曲线只在安静窗口内接管）
+  "$HOME/.files/dsh/bin/laptop-fan.sh" auto >/dev/null 2>&1 || true
+  return 0; }
 # ★ 2026-09-27 先生令：风扇策略按安静窗口驱动（窗口内我们接管走安静曲线；窗口外/游戏时交还 EC 自动）。
 #   两个入口都幂等：quiet 已接管时只做一次 tasklist 检查；auto 无本地标记时零 ssh 秒退。
 fan_quiet_ensure(){ "$HOME/.files/dsh/bin/laptop-fan.sh" quiet >/dev/null 2>&1 || true; }
@@ -346,7 +369,9 @@ cap_state_set(){ local tmp; tmp=$(mktemp); local k line keys=" " kv
   fi
   for kv in "$@"; do echo "$kv" >> "$tmp"; done
   mv "$tmp" "$CAP_STATE"; }
-cap_ladder_mhz(){ local i=0 m; for m in $CAP_LADDER; do i=$((i+1)); [ "$i" = "$1" ] && { echo "$m"; return 0; }; done; echo 560; }
+cap_ladder_mhz(){   # ★ 2026-10-11：白天基线常驻时用 CAP_LADDER_EFF（自动跳过与基线同档的无效档）
+  local i=0 m last=""; for m in ${CAP_LADDER_EFF-$CAP_LADDER}; do i=$((i+1)); [ "$i" = "$1" ] && { echo "$m"; return 0; }; last="$m"; done
+  echo "${last:-560}"; }
 cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
   local mhz="$1"
   if [ "$mhz" = "0" ]; then laptop_full_clocks; rm -f "$CAP_MARK"; return 0; fi
@@ -356,12 +381,22 @@ cap_apply(){   # $1 = MHz；0 = 解除（窗口外才允许）
 
 laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $3 = 白天档(0/1)
   local up="${1:-0}" gaming="${2:-0}" day_tier="${3:-0}" now tmp hot step cool ss held sheld mhz nstep recool recstep
-  local recap_mhz recap_at quiet_again fast fastheld precool
+  local recap_mhz recap_at quiet_again fast fastheld precool _m
+  # ★ 2026-10-11 先生令（白天也限频）：白天基线上限已常驻 ⇒ 阶梯只保留比基线更低的档
+  #   （否则「降一档到 900MHz」等于没降，还会播报一条 900→900 的假降频）
+  if [ "$day_tier" = "1" ] && [ "$DAY_CLOCK_CAP" != "0" ]; then
+     CAP_LADDER_EFF=""
+     for _m in $CAP_LADDER; do [ "$_m" -lt "$DAY_CLOCK_CAP" ] && CAP_LADDER_EFF="$CAP_LADDER_EFF $_m"; done
+  else
+     CAP_LADDER_EFF="$CAP_LADDER"
+  fi
   [ "${LAPTOP_TEMP_CAP_ENABLE:-1}" = "1" ] || return 0
   [ "$up" = "1" ] || return 0
-  if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频
-     if laptop_temp_cap_active; then log "先生游戏模式 ⇒ 解除温度限频（游戏优先，恢复满速）"; fi
-     laptop_temp_cap_active && cap_apply 0
+  if [ "$gaming" = "1" ]; then   # 先生游戏：绝不限频，且清掉我们的限频（含白天基线上限）
+     if laptop_temp_cap_active || [ -f "$HOME/.dsh/laptop-gpu-capped" ]; then
+        log "先生游戏模式 ⇒ 解除限频（游戏优先，恢复满速）"
+        cap_apply 0
+     fi
      rm -f "$CAP_STATE"; return 0
   fi
   tmp=$(ssh_l 'nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits' | tr -d ' \r')
@@ -468,7 +503,18 @@ laptop_temp_cap_tick(){   # $1 = 游戏本在线(0/1)  $2 = 先生游戏(0/1)  $
                     log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃，但仍在安静窗口 ⇒ 只回到安静档上限 900MHz（夜里不完全放开）"
                  fi
               else
-                 if cap_apply 0; then
+                 # ★ 2026-10-11 先生令（白天也限频）：白天「解除限频」= 回到白天基线上限，绝不 -rgc 满速
+                 if [ "$DAY_CLOCK_CAP" != "0" ]; then
+                    rm -f "$CAP_MARK"
+                    if laptop_day_clocks; then
+                       recstep=$step; step=0
+                       recool=$(( now + CAP_RECOOL_SECS ))
+                       log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍 ⇒ 回到白天基线上限 ${DAY_CLOCK_CAP}MHz（先生 2026-10-11 令：白天也限频）"
+                       nlog info "✅ GPU 已转凉 → 回到白天基线 ${DAY_CLOCK_CAP}MHz" "GPU ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃（连续 ${CAP_RELEASE_TICKS} 拍）：白天基线上限 ${DAY_CLOCK_CAP}MHz 已恢复（先生 2026-10-11 令：白天也限频，不再回到满速）" \
+                          --persona anna --points "白天常驻上限 ${DAY_CLOCK_CAP}MHz；温度限频解除后仍受该基线约束；开 ${CAP_RECOOL_SECS}s 冷却观察窗：窗口内若再升到 ≥${CAP_TRIGGER_TEMP}℃ 直接回到 ${recstep} 档（不必再等 ${CAP_AFTER_SECS}s）" \
+                          --advice "只有先生游戏时才完全放开满速；要改基线：LAPTOP_DAY_CAP=<0|900|780|660|560> 跑 watch（0 = 回到老的白天满速）"
+                    fi
+                 elif cap_apply 0; then
                     recstep=$step; step=0
                     recool=$(( now + CAP_RECOOL_SECS ))   # ★ 开冷却观察窗：窗口内再升温就直接回到这一档
                     log "温度限频：已降到 ${tmp}℃ ≤${CAP_RELEASE_TEMP}℃ 连续 ${CAP_RELEASE_TICKS} 拍 ⇒ 解除限频（GPU 恢复满速）"
@@ -601,7 +647,7 @@ wake_up(){
   laptop_llm_up && up=1
   if [ "$up" = "1" ]; then
      apply_route day
-     laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc）"
+     laptop_day_clocks && log "已设置游戏本 GPU 上限（白天基线 ${DAY_CLOCK_CAP}MHz；先生 2026-10-11 令：白天也限频）"
   else
      log "⚠️ 游戏本 11434 探活未通过（当前 $(route_tier_name) 档）→ 先尝试拉起游戏本，暂不切 day 档"
   fi
@@ -617,7 +663,7 @@ wake_up(){
   [ "$up" = "1" ] && return 0
   for i in 1 2 3; do laptop_llm_up && { up=1; break; }; sleep 5; done   # 拉起后再探 3 拍（≤15s）
   if [ "$up" = "1" ]; then
-     apply_route day; laptop_full_clocks && log "已恢复游戏本 GPU 满速（nvidia-smi -rgc；拉起后探活通过）"
+     apply_route day; laptop_day_clocks && log "已设置游戏本 GPU 上限（白天基线 ${DAY_CLOCK_CAP}MHz；拉起后探活通过）"
      return 0
   fi
   log "⚠️ 拉起后探活仍失败 → 不切 day 档（保持 $(route_tier_name) 档，避免切到死端点后反复 kickstart）；就绪后 watch 自动切回"
@@ -685,7 +731,7 @@ case "$MODE" in
                log "窗口外但游戏本 11434 探活未通过（连续失败 ${_dpfail} 拍，连续成功 ${_dpok}/${DAY_PROBE_STICKY}）→ 不切 day 档，保持 $(route_tier_name) 档"
             fi
            # ★ 2026-09-27 先生令：温度限频生效中不得解锁（只能等温度 ≤CAP_RELEASE_TEMP 由温度规则解除）
-           [ "$up" = "1" ] && [ -f "$HOME/.dsh/laptop-gpu-capped" ] && ! laptop_temp_cap_active && laptop_full_clocks
+           [ "$up" = "1" ] && ! laptop_temp_cap_active && laptop_day_clocks   # ★ 2026-10-11 先生令：窗口外也压白天基线 ${DAY_CLOCK_CAP}MHz（0=关闭）
         fi
      fi
      # ★ 先生令 B 的收尾：游戏/降级结束且路由已离开 mac 档 ⇒ 停掉我们按需拉起的 Mac ollama
