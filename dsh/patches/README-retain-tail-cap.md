@@ -34,3 +34,13 @@ Hindsight 的 `batch_retain` 对**单个超大会话文档**反复重投：本�
 ## 回滚
 `cp <plugin>/dist/dsh.js.bak-20261011-retaincap <plugin>/dist/dsh.js` 后重启 dsh-web；
 或把 `HINDSIGHT_RETAIN_MAX_CHARS` 设成很大（不推荐）。
+
+## 第二批（2026-10-11 14:30，先生批准「开启动手」）
+1. **90% 预算**：新增 `RETAIN_SUBMIT_BUDGET = Math.floor(RETAIN_MAX_SUBMIT_CHARS * 0.9)`
+   （默认 108,000 字符）。原因：`renderSessionJsonl` 每行还会加 `refId` 前缀与 JSONL 换行开销，
+   按 12 万字符选窗口后实际载荷会小幅超出上限；留 10% 余量后真实载荷严格落在上限内。
+   replace / append 两个分支都改用该预算，告警行同时打印 `cap=` 与 `budget=`。
+2. **诊断文件迁出 /tmp**：`diagFilePath()` 默认值 `/tmp/hindsight-plugin.log` →
+   `$HOME/.dsh/logs/hindsight-plugin.log`（§4「不写 /tmp」）。`HINDSIGHT_DIAG_FILE` 仍优先。
+   注意 `dist/dsh.js` 另一处 `diagnostics_file:` 字段（提交给 daemon 的元数据，不写本地文件）未动。
+3. web + web-staging 两个 profile 均从各自原始备份回滚后重打，`node --check` 通过、失败 0 处。

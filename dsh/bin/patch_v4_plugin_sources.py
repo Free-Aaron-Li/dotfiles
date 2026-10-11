@@ -94,6 +94,7 @@ pkg(
             old="async function writeSession(client, sessionId, turns, startTs, harness, stamp, cursors, retryUntil = Date.now() + DEFAULT_RETRY_WINDOW_MS) {",
             new=(
                 "var RETAIN_MAX_SUBMIT_CHARS = (() => { const v = Number(process.env.HINDSIGHT_RETAIN_MAX_CHARS); return Number.isFinite(v) && v > 0 ? v : 12e4; })();\n"
+                "var RETAIN_SUBMIT_BUDGET = Math.floor(RETAIN_MAX_SUBMIT_CHARS * 0.9);\n"
                 "function tailTurnsWithin(turns, maxChars) {\n"
                 "  let size = 0, start = turns.length;\n"
                 "  for (let i = turns.length - 1; i >= 0; i--) {\n"
@@ -113,22 +114,29 @@ pkg(
             old='  if (plan.mode === "replace") {\n    const content = renderSessionJsonl(refId, turns, startTs);\n',
             new=(
                 '  if (plan.mode === "replace") {\n'
-                "    const droppedFrom = tailTurnsWithin(turns, RETAIN_MAX_SUBMIT_CHARS);\n"
-                "    if (droppedFrom > 0) console.warn(`[hindsight] retain payload capped: session=${sessionId} turns=${turns.length} dropped=${droppedFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);\n"
+                "    const droppedFrom = tailTurnsWithin(turns, RETAIN_SUBMIT_BUDGET);\n"
+                "    if (droppedFrom > 0) console.warn(`[hindsight] retain payload capped: session=${sessionId} turns=${turns.length} dropped=${droppedFrom} cap=${RETAIN_MAX_SUBMIT_CHARS} budget=${RETAIN_SUBMIT_BUDGET}`);\n"
                 "    const content = renderSessionJsonl(refId, turns.slice(droppedFrom), startTs);\n"
             ),
-            note="replace 模式只提交尾部窗口，避免整篇会话一次性重投",
+            note="replace 模式只提交尾部窗口（90% 预算，留出 refId 前缀/JSONL 开销余量）",
         ),
         Site(
             relpath="dist/dsh.js",
             old=r'    const content = turns.slice(plan.fromTurn).map((t) => JSON.stringify(t)).join("\n");' + "\n",
             new=(
                 "    const freshTurns = turns.slice(plan.fromTurn);\n"
-                "    const cutFrom = tailTurnsWithin(freshTurns, RETAIN_MAX_SUBMIT_CHARS);\n"
-                "    if (cutFrom > 0) console.warn(`[hindsight] retain append capped: session=${sessionId} new=${freshTurns.length} dropped=${cutFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);\n"
+                "    const cutFrom = tailTurnsWithin(freshTurns, RETAIN_SUBMIT_BUDGET);\n"
+                "    if (cutFrom > 0) console.warn(`[hindsight] retain append capped: session=${sessionId} new=${freshTurns.length} dropped=${cutFrom} cap=${RETAIN_MAX_SUBMIT_CHARS} budget=${RETAIN_SUBMIT_BUDGET}`);\n"
                 + r'    const content = freshTurns.slice(cutFrom).map((t) => JSON.stringify(t)).join("\n");' + "\n"
             ),
-            note="append 模式同样只提交尾部窗口（积压过大时不再一次性追加）",
+            note="append 模式同样只提交尾部窗口（积压过大时不再一次性追加；90% 预算）",
+        ),
+        # ── 2026-10-11（先生批准）：诊断文件不再写 /tmp（§4 约定） ──
+        Site(
+            relpath="dist/dsh.js",
+            old='  return process.env.HINDSIGHT_DIAG_FILE || "/tmp/hindsight-plugin.log";',
+            new='  return process.env.HINDSIGHT_DIAG_FILE || (process.env.HOME || "/Users/lijc") + "/.dsh/logs/hindsight-plugin.log";',
+            note="diagFilePath 默认落点 /tmp → ~/.dsh/logs/（env HINDSIGHT_DIAG_FILE 仍优先）",
         ),
     ],
 )
