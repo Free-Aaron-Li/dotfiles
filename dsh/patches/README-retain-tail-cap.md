@@ -44,3 +44,29 @@ Hindsight 的 `batch_retain` 对**单个超大会话文档**反复重投：本�
    `$HOME/.dsh/logs/hindsight-plugin.log`（§4「不写 /tmp」）。`HINDSIGHT_DIAG_FILE` 仍优先。
    注意 `dist/dsh.js` 另一处 `diagnostics_file:` 字段（提交给 daemon 的元数据，不写本地文件）未动。
 3. web + web-staging 两个 profile 均从各自原始备份回滚后重打，`node --check` 通过、失败 0 处。
+
+## 第三批（2026-10-11 14:42–14:46）
+1. **诊断落点全包替换**：`"/tmp/hindsight-plugin.log"` 出现在该包 **43 个 `dist/*.js`**（`deepen.js`、
+   `kilo.js`、各 hook 等各自带一份默认值），只补 `dsh.js` 不够 —— 实测 `deepen` 子进程仍写 /tmp。
+   现改由补丁脚本按目录扫描替换（`SWEEP_DIRS`），逐文件 `node --check`、失败即回滚。
+2. **补丁脚本幂等化**：Site 若「在锚点行之前插入」（如 retain 上限的辅助函数），补丁后锚点行仍在
+   ⇒ 再跑会重复插入。现在 `hits>0 且 site.new 已在文中` 时直接跳过。
+3. **守卫扩展**：`dsh-v4-source-guard.sh` 新增 1c 段，扫描 `dist/*.js` 是否仍有 `/tmp` 默认值，
+   与 retain 上限缺失合并为一条 `WARN`（exit 0），并 `notify.sh alert`。
+
+## 毒单（卡在 processing 的 op）手工拔除步骤（2026-10-11 实战）
+daemon 无控制面可取消在途 op：`DELETE /operations/{id}` 对 processing 返回 409，`/delete` 要求终态。
+根治手段是直接改库（Hindsight 用 pg0 嵌入式 Postgres，库在 `~/.pg0/instances/hindsight/`）：
+```bash
+U=$(id -u); L=gui/$U/com.user.hindsight.daemon
+PSQL=/opt/homebrew/opt/postgresql@18/bin/psql
+export PGPASSWORD=$(python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/.pg0/instances/hindsight/instance.json')))['password'])")
+launchctl bootout "$L"; pkill -f hindsight-api; sleep 3      # 先停，避免 worker 回写
+"$PSQL" -h 127.0.0.1 -p 5432 -U hindsight -d hindsight \
+  -c "delete from async_operations where operation_id='<op-uuid>'"
+launchctl bootstrap gui/$U ~/Library/LaunchAgents/com.user.hindsight.daemon.plist
+```
+- 表：`public.async_operations`（列 `operation_id / status / operation_type / task_payload / serialization_key / retry_count / claimed_at`）；
+  载荷大小 = `length(task_payload::text)`；`serialization_key` 决定同文档串行。
+- 停 daemon 时 `launchctl bootout` 后**残留 python 进程要 pkill**，否则 `bootstrap` 报 `5: Input/output error`。
+- 队列里 `operation_type='batch_retain'` 且 `task_payload` 为 null 的行是**永久不可认领**（poller 记 `payload_null`），但不阻塞其他 op。

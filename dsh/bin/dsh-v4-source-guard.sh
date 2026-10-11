@@ -50,15 +50,26 @@ while IFS= read -r f; do
   grep -q 'RETAIN_MAX_SUBMIT_CHARS' "$f" || RETAIN_MISS="${RETAIN_MISS}${f}"$'\n'
 done < <(ls -1 "$HOME"/.dsh/profiles/*/node_modules/@x1a0f3n9/hindsight-coding-agents/dist/dsh.js 2>/dev/null)
 
+# 1c) 插件诊断落点补丁（§4：不写 /tmp）。该默认值在每个入口文件各有一份（dist/*.js 共 40+），
+#     插件升级会整包重写 ⇒ 只要还有文件写 /tmp 就告警。同样只告警，不改首行 OK/BAD 语义。
+DIAG_MISS=""
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  grep -q '"/tmp/hindsight-plugin.log"' "$f" && DIAG_MISS="${DIAG_MISS}${f}"$'\n'
+done < <(ls -1 "$HOME"/.dsh/profiles/*/node_modules/@x1a0f3n9/hindsight-coding-agents/dist/*.js 2>/dev/null | grep -v '\.bak')
+
 if [[ ${#hits[@]} -eq 0 ]]; then
-  if [[ -n "$RETAIN_MISS" ]]; then
-    echo "OK 无裸 plugin 源构造（$(date '+%F %T')）；WARN retain 载荷上限补丁缺失：$(printf '%s' "$RETAIN_MISS" | tr '\n' ' ')"
+  if [[ -n "$RETAIN_MISS" || -n "$DIAG_MISS" ]]; then
+    WARNS=""
+    [[ -n "$RETAIN_MISS" ]] && WARNS="retain 载荷上限补丁缺失：$(printf '%s' "$RETAIN_MISS" | tr '\n' ' ')"
+    [[ -n "$DIAG_MISS" ]] && WARNS="${WARNS}$( [[ -n "$WARNS" ]] && echo '；')诊断落点补丁缺失（仍写 /tmp）：$(printf '%s' "$DIAG_MISS" | wc -l | tr -d ' ') 个 dist/*.js"
+    echo "OK 无裸 plugin 源构造（$(date '+%F %T')）；WARN $WARNS"
     NOTIFY_SH="${NOTIFY_SH:-$HOME/.files/dsh/bin/lib/notify.sh}"
     if [ -x "$NOTIFY_SH" ]; then
-      "$NOTIFY_SH" alert "Hindsight retain 载荷上限补丁缺失" "插件 dist/dsh.js 已被升级覆盖 → 超大会话 retain 毒单循环会复发" \
+      "$NOTIFY_SH" alert "Hindsight 本地补丁缺失" "插件 dist 已被升级覆盖 → retain 毒单循环/诊断写 /tmp 会复发" \
         --component v4-source-guard --persona kagemusha \
-        --points "$(printf '%s；' "$RETAIN_MISS")" \
-        --cause "插件升级重写 dist/dsh.js，本地 retain 上限补丁被覆盖" \
+        --points "$WARNS" \
+        --cause "插件升级整包重写 dist/*.js，本地补丁被覆盖" \
         --advice "python3 $PATCH --apply --profile all，然后 launchctl kickstart -k gui/$(id -u)/com.user.dsh-web" \
         --detail "守卫 ~/.files/dsh/bin/dsh-v4-source-guard.sh；说明 ~/.files/dsh/patches/README-retain-tail-cap.md" >/dev/null 2>&1
     fi

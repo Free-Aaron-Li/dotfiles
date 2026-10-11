@@ -52,9 +52,52 @@ class Site:
 
 PACKAGES: dict[str, list[Site]] = {}
 
+# ── 全包扫描式替换（2026-10-11）：诊断默认落点 /tmp → ~/.dsh/logs（§4 约定） ──
+# 该默认值在每个入口文件里各有一份（hindsight 包实测 43 个 dist/*.js），
+# 逐个 Site 列不现实 ⇒ 按目录扫描替换，逐文件语法校验、失败即回滚。
+DIAG_OLD = '"/tmp/hindsight-plugin.log"'
+DIAG_NEW = '(process.env.HOME || "/Users/lijc") + "/.dsh/logs/hindsight-plugin.log"'
+SWEEP_DIRS: dict[str, str] = {"@x1a0f3n9/hindsight-coding-agents": "dist"}
+
 
 def pkg(plugin_dir: str, name: str, sites: list[Site]) -> None:
     PACKAGES[plugin_dir] = sites
+
+
+def sweep_diag_path(plugin_path: str, rel_dir: str, apply: bool) -> tuple[int, int]:
+    """把目录下所有 .js（跳过 .bak）里的 /tmp 诊断默认值换成 ~/.dsh/logs。返回 (改动数, 失败数)。"""
+    changed = failed = 0
+    base = os.path.join(plugin_path, rel_dir)
+    if not os.path.isdir(base):
+        print(f"    ✗ 缺目录 {rel_dir}")
+        return 0, 1
+    for name in sorted(os.listdir(base)):
+        if not name.endswith(".js") or ".bak" in name:
+            continue
+        target = os.path.join(base, name)
+        with open(target, encoding="utf-8") as fh:
+            content = fh.read()
+        hits = content.count(DIAG_OLD)
+        if hits == 0:
+            continue
+        if not apply:
+            print(f"    → {rel_dir}/{name}: {hits} 处 诊断默认值 /tmp → ~/.dsh/logs")
+            changed += hits
+            continue
+        backup = target + ".v4source.bak"
+        if not os.path.exists(backup):
+            shutil.copy2(target, backup)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(content.replace(DIAG_OLD, DIAG_NEW))
+        ok, msg = check_syntax(target)
+        if not ok:
+            shutil.copy2(backup, target)
+            print(f"    ✗ {rel_dir}/{name} 语法校验失败，已回滚：{msg}")
+            failed += 1
+            continue
+        print(f"    ✓ {rel_dir}/{name}: {hits} 处 诊断默认值 /tmp → ~/.dsh/logs（{msg}）")
+        changed += hits
+    return changed, failed
 
 
 pkg(
@@ -237,6 +280,11 @@ def main() -> int:
                 with open(target, encoding="utf-8") as fh:
                     content = fh.read()
                 hits = content.count(site.old)
+                if hits and site.new in content:
+                    # 幂等：有些 Site 是「在锚点行之前插入」，补丁后锚点行仍在 ⇒ 再跑会重复插入。
+                    print(f"    ✓ 已是补丁写法（幂等跳过）：{site.note}")
+                    site.found = True
+                    continue
                 if hits == 0:
                     if not site.found and site.new in content:
                         print(f"    ✓ 已是补丁写法：{site.note}")
@@ -263,6 +311,10 @@ def main() -> int:
                     continue
                 print(f"      ✓ 已写入（{msg}）")
                 total_changes += hits
+            if plugin_dir in SWEEP_DIRS:
+                sc, sf = sweep_diag_path(plugin_path, SWEEP_DIRS[plugin_dir], apply)
+                total_changes += sc
+                failed += sf
 
     print("\n=== 残余退役写法扫描 ===")
     for profile in profiles_to_patch(args.profile):
@@ -280,6 +332,20 @@ def main() -> int:
                 left = sum(content.count(pat) for pat in RETIRED_PATTERNS)
                 flag = "OK" if left == 0 else f"仍有 {left} 处裸写法"
                 print(f"  {profile}/{plugin_dir}/{site.relpath}: {flag}")
+            if plugin_dir in SWEEP_DIRS:
+                base = os.path.join(plugin_path, SWEEP_DIRS[plugin_dir])
+                stale = []
+                if os.path.isdir(base):
+                    for name in sorted(os.listdir(base)):
+                        if not name.endswith(".js") or ".bak" in name:
+                            continue
+                        with open(os.path.join(base, name), encoding="utf-8") as fh:
+                            if DIAG_OLD in fh.read():
+                                stale.append(name)
+                print(
+                    f"  {profile}/{plugin_dir}/{SWEEP_DIRS[plugin_dir]}: "
+                    + ("诊断落点 OK（无 /tmp 默认值）" if not stale else f"仍有 {len(stale)} 个文件写 /tmp：{','.join(stale[:5])}")
+                )
 
     print(f"\n汇总：改动 {total_changes} 处，失败 {failed} 处，模式 {mode}")
     return 1 if failed else 0
