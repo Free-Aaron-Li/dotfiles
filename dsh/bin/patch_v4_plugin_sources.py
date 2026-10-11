@@ -85,7 +85,51 @@ pkg(
             old='source: { kind: "plugin", plugin: HINDSIGHT_PLUGIN, form: "recall" }',
             new='source: { kind: `plugin:${HINDSIGHT_PLUGIN}`, form: "recall" }',
             note="injectionMessage / preStep 钩子注入",
-        )
+        ),
+        # ── 2026-10-11 毒单修复（先生批准「1+2」）：会话说 retain 载荷上限 ──
+        # 根因：writeSession 在 replace 模式下一次提交整篇会话；提交失败时 cursor.dirty 保持
+        # true ⇒ 每轮又是整篇 replace，载荷只增不减 ⇒ 34MB 会话被反复重投（实测该文档 47 failed）。
+        Site(
+            relpath="dist/dsh.js",
+            old="async function writeSession(client, sessionId, turns, startTs, harness, stamp, cursors, retryUntil = Date.now() + DEFAULT_RETRY_WINDOW_MS) {",
+            new=(
+                "var RETAIN_MAX_SUBMIT_CHARS = (() => { const v = Number(process.env.HINDSIGHT_RETAIN_MAX_CHARS); return Number.isFinite(v) && v > 0 ? v : 12e4; })();\n"
+                "function tailTurnsWithin(turns, maxChars) {\n"
+                "  let size = 0, start = turns.length;\n"
+                "  for (let i = turns.length - 1; i >= 0; i--) {\n"
+                "    const len = JSON.stringify(turns[i]).length + 1;\n"
+                "    if (size + len > maxChars && start < turns.length) break;\n"
+                "    size += len;\n"
+                "    start = i;\n"
+                "  }\n"
+                "  return start;\n"
+                "}\n"
+                "async function writeSession(client, sessionId, turns, startTs, harness, stamp, cursors, retryUntil = Date.now() + DEFAULT_RETRY_WINDOW_MS) {"
+            ),
+            note="retain 载荷上限：尾部窗口辅助函数（HINDSIGHT_RETAIN_MAX_CHARS，默认 12e4 字符）",
+        ),
+        Site(
+            relpath="dist/dsh.js",
+            old='  if (plan.mode === "replace") {\n    const content = renderSessionJsonl(refId, turns, startTs);\n',
+            new=(
+                '  if (plan.mode === "replace") {\n'
+                "    const droppedFrom = tailTurnsWithin(turns, RETAIN_MAX_SUBMIT_CHARS);\n"
+                "    if (droppedFrom > 0) console.warn(`[hindsight] retain payload capped: session=${sessionId} turns=${turns.length} dropped=${droppedFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);\n"
+                "    const content = renderSessionJsonl(refId, turns.slice(droppedFrom), startTs);\n"
+            ),
+            note="replace 模式只提交尾部窗口，避免整篇会话一次性重投",
+        ),
+        Site(
+            relpath="dist/dsh.js",
+            old=r'    const content = turns.slice(plan.fromTurn).map((t) => JSON.stringify(t)).join("\n");' + "\n",
+            new=(
+                "    const freshTurns = turns.slice(plan.fromTurn);\n"
+                "    const cutFrom = tailTurnsWithin(freshTurns, RETAIN_MAX_SUBMIT_CHARS);\n"
+                "    if (cutFrom > 0) console.warn(`[hindsight] retain append capped: session=${sessionId} new=${freshTurns.length} dropped=${cutFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);\n"
+                + r'    const content = freshTurns.slice(cutFrom).map((t) => JSON.stringify(t)).join("\n");' + "\n"
+            ),
+            note="append 模式同样只提交尾部窗口（积压过大时不再一次性追加）",
+        ),
     ],
 )
 

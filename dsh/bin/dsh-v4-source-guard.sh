@@ -42,7 +42,28 @@ done < <(find "$HOME/.dsh/profiles" -maxdepth 6 -type f -size -2M \
            \( -name 'index.js' -o -name 'dsh.js' -o -name 'dsh-plugin.js' -o -name 'bootstrap.js' -o -name '*.mjs' \) \
            -not -path '*/test/*' -not -path '*/tests/*' -not -path '*/node_modules/*/node_modules/*' 2>/dev/null | head -20000)
 
+# 1b) Hindsight 会话 retain 载荷上限补丁（2026-10-11 毒单修复；见 patches/README-retain-tail-cap.md）
+#     插件升级会重写 dist/dsh.js ⇒ 补丁若丢失，超大会话的 retain 毒单循环会静默复发。只告警，不改首行 OK/BAD 语义。
+RETAIN_MISS=""
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  grep -q 'RETAIN_MAX_SUBMIT_CHARS' "$f" || RETAIN_MISS="${RETAIN_MISS}${f}"$'\n'
+done < <(ls -1 "$HOME"/.dsh/profiles/*/node_modules/@x1a0f3n9/hindsight-coding-agents/dist/dsh.js 2>/dev/null)
+
 if [[ ${#hits[@]} -eq 0 ]]; then
+  if [[ -n "$RETAIN_MISS" ]]; then
+    echo "OK 无裸 plugin 源构造（$(date '+%F %T')）；WARN retain 载荷上限补丁缺失：$(printf '%s' "$RETAIN_MISS" | tr '\n' ' ')"
+    NOTIFY_SH="${NOTIFY_SH:-$HOME/.files/dsh/bin/lib/notify.sh}"
+    if [ -x "$NOTIFY_SH" ]; then
+      "$NOTIFY_SH" alert "Hindsight retain 载荷上限补丁缺失" "插件 dist/dsh.js 已被升级覆盖 → 超大会话 retain 毒单循环会复发" \
+        --component v4-source-guard --persona kagemusha \
+        --points "$(printf '%s；' "$RETAIN_MISS")" \
+        --cause "插件升级重写 dist/dsh.js，本地 retain 上限补丁被覆盖" \
+        --advice "python3 $PATCH --apply --profile all，然后 launchctl kickstart -k gui/$(id -u)/com.user.dsh-web" \
+        --detail "守卫 ~/.files/dsh/bin/dsh-v4-source-guard.sh；说明 ~/.files/dsh/patches/README-retain-tail-cap.md" >/dev/null 2>&1
+    fi
+    exit 0
+  fi
   echo "OK 无裸 plugin 源构造（$(date '+%F %T')）"
   exit 0
 fi

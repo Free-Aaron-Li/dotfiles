@@ -1,0 +1,43 @@
+--- /Users/lijc/.dsh/profiles/web/node_modules/@x1a0f3n9/hindsight-coding-agents/dist/dsh.js.bak-20261011-retaincap	2026-09-25 15:06:06
++++ /Users/lijc/.dsh/profiles/web/node_modules/@x1a0f3n9/hindsight-coding-agents/dist/dsh.js	2026-10-11 14:07:44
+@@ -16922,6 +16922,17 @@
+     sessionId,
+     () => writeSession(client, sessionId, turns, startTs, harness, opts.stamp, cursors, opts.retryUntil)
+   );
++}
++var RETAIN_MAX_SUBMIT_CHARS = (() => { const v = Number(process.env.HINDSIGHT_RETAIN_MAX_CHARS); return Number.isFinite(v) && v > 0 ? v : 12e4; })();
++function tailTurnsWithin(turns, maxChars) {
++  let size = 0, start = turns.length;
++  for (let i = turns.length - 1; i >= 0; i--) {
++    const len = JSON.stringify(turns[i]).length + 1;
++    if (size + len > maxChars && start < turns.length) break;
++    size += len;
++    start = i;
++  }
++  return start;
+ }
+ async function writeSession(client, sessionId, turns, startTs, harness, stamp, cursors, retryUntil = Date.now() + DEFAULT_RETRY_WINDOW_MS) {
+   if (!turns.length) return;
+@@ -16974,7 +16985,9 @@
+     return now?.turns === next.turns && now?.fingerprint === next.fingerprint;
+   };
+   if (plan.mode === "replace") {
+-    const content = renderSessionJsonl(refId, turns, startTs);
++    const droppedFrom = tailTurnsWithin(turns, RETAIN_MAX_SUBMIT_CHARS);
++    if (droppedFrom > 0) console.warn(`[hindsight] retain payload capped: session=${sessionId} turns=${turns.length} dropped=${droppedFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);
++    const content = renderSessionJsonl(refId, turns.slice(droppedFrom), startTs);
+     cursors?.write(sessionId, { ...next, dirty: true });
+     await submitWithRetry(
+       () => submit(content, opId("replace", content), false),
+@@ -16986,7 +16999,10 @@
+   }
+   const queue = [...outbox];
+   if (plan.mode === "append") {
+-    const content = turns.slice(plan.fromTurn).map((t) => JSON.stringify(t)).join("\n");
++    const freshTurns = turns.slice(plan.fromTurn);
++    const cutFrom = tailTurnsWithin(freshTurns, RETAIN_MAX_SUBMIT_CHARS);
++    if (cutFrom > 0) console.warn(`[hindsight] retain append capped: session=${sessionId} new=${freshTurns.length} dropped=${cutFrom} cap=${RETAIN_MAX_SUBMIT_CHARS}`);
++    const content = freshTurns.slice(cutFrom).map((t) => JSON.stringify(t)).join("\n");
+     queue.push({ content, operationId: opId("append", content), at: Date.now() });
+   }
+   cursors?.write(sessionId, { ...next, pending: queue });
