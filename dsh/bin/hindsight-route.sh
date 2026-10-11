@@ -595,35 +595,80 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
         return 0
      fi
   fi
-  # ★ 2026-09-27② 修复（清池打断在跑任务）：清池＝kickstart -k 重启 daemon，会打断在跑的
-  #   consolidation/retain —— 13:04 实测一次清池后 11s 内有 2 个任务「exceeded 3 recovery
-  #   attempts」转 failed、积压再涨。⇒ 若近 180s 内确有 LLM 任务在跑，同一错误时间戳只延后
-  #   一拍（状态 ~/.dsh/.hindsight-pool-clear-defer）；池真陈旧时下一拍照常清，自愈能力不减。
+  # ★ 2026-10-11 先生令（B2：清池不得提前掐死在跑任务）：连接错误本身 daemon 能自愈
+  #   （日志里 attempt 1/2 之后会自行重试），而清池＝kickstart -k 会掐死在跑 retain。
+  #   2026-10-11 实测：当日 6 次清池 / 76 次连接错误；13:42:38 那次清池掐断 13:41:34 起跑的
+  #   op=1c199bd2，13:48:09 poller 记「moved 1 tasks to 'failed' (exceeded 3 recovery attempts)」
+  #   ⇒ 整批 retain 的 GPU 时间白烧。旧判据只看「有连接错误 + 近 180s WORKER_STATS 含计数」，
+  #   而该计数正则匹配不到真实格式（实测行：`[WORKER_STATS] worker=… slots=1/10 | reserved:
+  #   [consolidation=0/2(avail=2)] | shared=1/8(avail=7) | global: pending=3`）⇒ 延后基本不生效。
+  #   ⇒ 新判据：须**同时**满足，并连续 POOL_CLEAR_STUCK_TICKS(默认 2) 拍确认才清池：
+  #     (0) 总开关 POOL_CLEAR_AUTO=0/off ⇒ 彻底关闭自动清池（只记日志），交 daemon 自愈。
+  #     (1) 错误距今 ≥ POOL_CLEAR_STUCK_SECS（默认 180s），留足 daemon 二次重试窗口。
+  #     (2) 错误之后 daemon 无推进：没有更新的 WORKER_TASK、没有 moved→completed/failed。
+  #     (3) 当前**无任务占用**：最后一条 WORKER_STATS（≤180s）须 `slots=0/` 且无 consolidation/retain 计数。
+  #         —— 只要有槽被占（哪怕那槽是卡住的调用），一律不清池，交给 daemon 自身超时。
+  #   任一不满足 ⇒ 清零计数、按 ts 只记一次日志、返回；绝不 kickstart。
+  local stuck_file="$HOME/.dsh/.hindsight-pool-clear-stuck" ts_sec now_s err_age
+  local last_act act_sec stuck_ts stuck_n busy alive last_stats
+  local stuck_secs="${POOL_CLEAR_STUCK_SECS:-180}" stuck_ticks="${POOL_CLEAR_STUCK_TICKS:-2}"
+  case "${POOL_CLEAR_AUTO:-stuck}" in
+     0|off|no|none|disable|disabled) log "自动清池已关闭（POOL_CLEAR_AUTO=${POOL_CLEAR_AUTO}）⇒ 连接错误交 daemon 自愈"; return 0 ;;
+  esac
+  case "$stuck_secs" in ''|*[!0-9]*) stuck_secs=180 ;; esac
+  case "$stuck_ticks" in ''|*[!0-9]*) stuck_ticks=2 ;; esac
+  ts_sec=$(date -j -f "%Y-%m-%d %H:%M:%S" "${ts%%,*}" +%s 2>/dev/null || echo 0)
+  case "$ts_sec" in ''|*[!0-9]*) ts_sec=0 ;; esac
+  [ "$ts_sec" -gt 0 ] || { log "连接错误（$ts）时间戳不可解析 ⇒ 不清池"; return 0; }
+  now_s=$(date +%s); err_age=$(( now_s - ts_sec ))
+  [ "$err_age" -ge "$stuck_secs" ] || return 0   # (1) 太新：给 daemon 自愈机会（不记日志、不计数）
+  alive=0
+  last_act=$(tail -n 400 "$log" 2>/dev/null | grep -E '\[WORKER_TASK\]|moved [0-9]+ tasks? to' | tail -1 | awk '{print $1" "$2}')
+  act_sec=0
+  [ -n "$last_act" ] && act_sec=$(date -j -f "%Y-%m-%d %H:%M:%S" "${last_act%%,*}" +%s 2>/dev/null || echo 0)
+  case "$act_sec" in ''|*[!0-9]*) act_sec=0 ;; esac
+  [ "$act_sec" -gt "$ts_sec" ] && alive=1        # (2) 错误之后还在派活/收尾 ⇒ 没卡死
+  busy=0
   wts=$(grep '\[WORKER_STATS\]' "$log" 2>/dev/null | tail -1 | awk '{print $1" "$2}')
   if [ -n "$wts" ]; then
      wsec=$(date -j -f "%Y-%m-%d %H:%M:%S" "${wts%%,*}" +%s 2>/dev/null || echo 0)
      case "$wsec" in ''|*[!0-9]*) wsec=0 ;; esac
-     age=$(( $(date +%s) - wsec ))
-     if [ "$wsec" -gt 0 ] && [ "$age" -ge 0 ] && [ "$age" -le 180 ] \
-        && grep '\[WORKER_STATS\]' "$log" 2>/dev/null | tail -1 | grep -qE '(consolidation|retain)=[1-9]'; then
-        defer=$(cat "$HOME/.dsh/.hindsight-pool-clear-defer" 2>/dev/null)
-        if [ "$defer" != "$ts" ]; then
-           echo "$ts" > "$HOME/.dsh/.hindsight-pool-clear-defer"
-           log "有 LLM 任务在跑（$ts 的 ollama 空错误）⇒ 本次延后清池（池仍陈旧则下一拍照常清）"
-           return 0
-        fi
+     age=$(( now_s - wsec ))
+     last_stats=$(grep '\[WORKER_STATS\]' "$log" 2>/dev/null | tail -1)
+     if [ "$wsec" -gt 0 ] && [ "$age" -ge 0 ] && [ "$age" -le 180 ]; then
+        case "$last_stats" in
+           *"slots=0/"*) : ;;                              # 无槽占用 = 空闲
+           *"slots="*) busy=1 ;;                           # 有槽被占（含卡住的调用）⇒ 不清池
+        esac
+        printf '%s' "$last_stats" | grep -qE '(consolidation|retain)=[1-9]' && busy=1
      fi
   fi
-  last=$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)
-  [ "$ts" = "$last" ] && return 0
+  if [ "$busy" = "1" ] || [ "$alive" = "1" ]; then   # (2)(3) 不满足 ⇒ 不清池
+     : > "$stuck_file" 2>/dev/null
+     [ "$ts" = "$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)" ] || {
+        echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"
+        log "连接错误（$ts）不满足卡死判据（busy=$busy alive=$alive 最后活动 ${last_act:-无}）⇒ 不清池（交 daemon 自愈重试）"
+     }
+     return 0
+  fi
+  stuck_ts=$(cut -d'|' -f1 "$stuck_file" 2>/dev/null); stuck_n=$(cut -d'|' -f2 "$stuck_file" 2>/dev/null)
+  case "$stuck_n" in ''|*[!0-9]*) stuck_n=0 ;; esac
+  [ "$stuck_ts" = "$ts" ] || stuck_n=0
+  stuck_n=$(( stuck_n + 1 )); printf '%s|%s\n' "$ts" "$stuck_n" > "$stuck_file"
+  if [ "$stuck_n" -lt "$stuck_ticks" ]; then
+     log "疑似卡死（$ts 的 ollama 空错误距今 ${err_age}s、错误后 daemon 无推进且无槽占用）⇒ 第 $stuck_n/$stuck_ticks 拍确认中，暂不清池"
+     return 0
+  fi
   nc -z -w 3 127.0.0.1 9077 2>/dev/null || return 0
-  now_ts=$(date +%s); last_kick=$(cat "$HOME/.dsh/.hindsight-last-kick" 2>/dev/null || echo 0)
+  last_kick=$(cat "$HOME/.dsh/.hindsight-last-kick" 2>/dev/null || echo 0)
   case "$last_kick" in ''|*[!0-9]*) last_kick=0 ;; esac
-  [ $((now_ts - last_kick)) -ge 300 ] || return 0
-  echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"; echo "$now_ts" > "$HOME/.dsh/.hindsight-last-kick"
+  [ $((now_s - last_kick)) -ge 300 ] || return 0
+  echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"; echo "$now_s" > "$HOME/.dsh/.hindsight-last-kick"
+  : > "$stuck_file"
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1 \
-    && { log "检测到连接池陈旧（$ts 的 ollama 空错误）→ 已清池重启 daemon"; \
-         nlog info "已清 hindsight daemon 连接池" "检测到 $ts 的「Ollama connection error」空错误 → kickstart 清池" --persona anna --cause "本地 ollama 重启/掐空闲连接后 daemon 连接池陈旧"; }
+    && { log "确认卡死（$ts 的 ollama 空错误距今 ${err_age}s、错误后无推进且无槽占用、$stuck_ticks 拍确认）→ 已清池重启 daemon"; \
+         nlog warn "已清 hindsight daemon 连接池（确认卡死）" "连接错误 $ts 后 daemon 连续 $stuck_ticks 拍无推进且无槽占用 ⇒ kickstart 清池" --persona anna --cause "本地 ollama 连接池陈旧且 daemon 未自愈" --advice "若频繁出现请查游戏本 ollama 服务日志"; }
+
 }
 apply_route(){
   local src="$ROUTE/coding-agent.env.$1"; [ -f "$src" ] || { log "❌ 缺少 $src"; return 1; }
