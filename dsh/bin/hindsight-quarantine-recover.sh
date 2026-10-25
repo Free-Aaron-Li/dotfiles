@@ -51,12 +51,15 @@ DEADLINE=$(( $(date +%s) + 6 * 3600 ))
 while :; do
   NOW="$(date '+%H:%M')"
   if [ "$NOW" \> "$WAIT_UNTIL" ] || [ "$NOW" = "$WAIT_UNTIL" ]; then
-    U="$(gpu_util)"; U="${U:-0}"
-    if [ "$U" -le "$MAX_GPU" ] 2>/dev/null; then
+    U="$(gpu_util)"
+    if [ -z "$U" ]; then
+      log "时间到但查不到 GPU（ssh 失败），按繁忙处理，继续等"
+    elif [ "$U" -le "$MAX_GPU" ] 2>/dev/null; then
       log "窗口就绪：${NOW}，GPU ${U}%"
       break
+    else
+      log "时间到但 GPU 仍忙（${U}% > ${MAX_GPU}%），继续等"
     fi
-    log "时间到但 GPU 仍忙（${U}% > ${MAX_GPU}%），继续等"
   fi
   if [ "$(date +%s)" -ge "$DEADLINE" ]; then
     log "等待超时（6h），放弃这次恢复"
