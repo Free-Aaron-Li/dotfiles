@@ -10,7 +10,8 @@
 #
 # 用法：hindsight-quarantine-recover.sh [bank]        # 默认 learning
 #   环境：QRN_WAIT_UNTIL=23:00  等到这个时刻且 GPU 空闲才开始
-#         QRN_MAX_GPU=60        判定空闲的 GPU 利用率阈值（%）
+#         QRN_MAX_GPU=0         0=不等 GPU（默认）；>0 才要求 GPU 利用率低于该值。
+#                               注意 hindsight 自己就会把游戏本 GPU 打到 98–100%，等空闲往往永远等不到
 #         QRN_POLL=60           等待/监控的采样间隔（秒）
 #         QRN_MONITOR_MIN=45    恢复后监控多久（分钟）
 #         QRN_GAME=test_@10.10.10.13   游戏本 SSH 目标
@@ -21,11 +22,11 @@ set -u
 
 BANK="${1:-learning}"
 WAIT_UNTIL="${QRN_WAIT_UNTIL:-23:00}"
-MAX_GPU="${QRN_MAX_GPU:-60}"
+MAX_GPU="${QRN_MAX_GPU:-0}"
 POLL="${QRN_POLL:-60}"
 MONITOR_MIN="${QRN_MONITOR_MIN:-45}"
 GAME="${QRN_GAME:-test_@10.10.10.13}"
-API="http://127.0.0.1:9077/v1/default/banks/coding-agent%3A%3A${BANK}"
+API="http://127.0.0.1:9077/v1/default/banks/coding-agent::${BANK}"   # 注意：recover 路由只认未编码的 bank id（encoded 会 404），/stats 两种都行
 LOG="${QRN_LOG:-$HOME/.dsh/logs/hindsight-quarantine-recover.log}"
 DLOG="$HOME/.hindsight/profiles/coding-agent.log"
 NOTIFY="$HOME/.files/dsh/bin/lib/notify.sh"
@@ -52,6 +53,10 @@ while :; do
   NOW="$(date '+%H:%M')"
   if [ "$NOW" \> "$WAIT_UNTIL" ] || [ "$NOW" = "$WAIT_UNTIL" ]; then
     U="$(gpu_util)"
+    if [ "$MAX_GPU" = "0" ]; then
+      log "窗口就绪：${NOW}（QRN_MAX_GPU=0，不做 GPU 门限；当前 GPU ${U:-?}%）"
+      break
+    fi
     if [ -z "$U" ]; then
       log "时间到但查不到 GPU（ssh 失败），按繁忙处理，继续等"
     elif [ "$U" -le "$MAX_GPU" ] 2>/dev/null; then
