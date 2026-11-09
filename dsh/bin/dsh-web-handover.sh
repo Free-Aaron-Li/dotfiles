@@ -23,7 +23,7 @@ for i in $(seq 1 10); do
     [[ -z "$LEFT" ]] && break
     [[ "$i" == "5" ]] && for p in $LEFT; do kill -9 "$p" 2>/dev/null; done
 done
-log "端口释放: $([[ -z "$LEFT" ]] && echo 是 || echo "否（$LEFT）")"
+log "端口释放: $([[ -z "$LEFT" ]] && echo 是 || echo "否（${LEFT}）")"
 
 # ② 交还 launchd
 PRE=$(wc -l < "$WEBLOG" 2>/dev/null | tr -dc '0-9'); PRE=${PRE:-0}
@@ -37,10 +37,10 @@ for i in $(seq 1 20); do
 done
 HIT=$(tail -n +"$PRE" "$WEBLOG" 2>/dev/null | grep -aE "$FATAL" | head -3)
 if [[ "$CODE" =~ ^(200|302|401)$ && -z "$HIT" ]]; then
-    log "✅ 交还成功（HTTP $CODE，日志无致命标记）"
+    log "✅ 交还成功（HTTP ${CODE}，日志无致命标记）"
     { echo "RESULT=OK"; echo "HTTP=$CODE"; } >> "$OUT"
 else
-    log "❌ 交还后不健康（HTTP=$CODE）→ 重试一次"
+    log "❌ 交还后不健康（HTTP=${CODE}）→ 重试一次"
     [[ -n "$HIT" ]] && printf '%s\n' "$HIT" | cut -c1-180 | tee -a "$LOG"
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null; sleep 5
     launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; sleep 20
@@ -60,7 +60,7 @@ python3 "$HOME/env/dsh/scripts/security/audit-log.py" \
   "launchd com.user.dsh-web；127.0.0.1:3080（转发器 com.user.dsh-remote-fwd 未受影响）" \
   "SIGTERM→（必要时 SIGKILL）清手动实例 → bootstrap launchd → HTTP+日志门禁 → 失败重试一次" \
   "$(tr '\n' ' ' < "$OUT")" \
-  "$DETAIL（装配树见 $OUT.assembly）" >> "$LOG" 2>&1 || log "WARN 审计留痕失败"
+  "${DETAIL}（装配树见 $OUT.assembly）" >> "$LOG" 2>&1 || log "WARN 审计留痕失败"
 
 log "=== 结束 ==="
 rm -f "$HOME/Library/LaunchAgents/com.user.dsh-handover.plist"

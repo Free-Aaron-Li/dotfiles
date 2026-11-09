@@ -379,7 +379,7 @@ cmd_get() { # $1=rel $2=字段名 [--len]
   [ $# -ge 2 ] || die "get 需要：<相对路径> <字段名> [--len]"
   local rel="$1" name="$2" mode="${3:-}" enc parts i nm val="" pl=""
   enc="$(mf_field_get "$rel" "$name" encoding)"; parts="$(mf_field_get "$rel" "$name" parts)"
-  [ -n "$enc" ] || die "状态清单里没有字段 $rel#$name（先在清单里加一项再 sync）"
+  [ -n "$enc" ] || die "状态清单里没有字段 $rel#${name}（先在清单里加一项再 sync）"
   [ -n "$parts" ] || parts=1
   i=1
   while [ "$i" -le "$parts" ]; do

@@ -93,7 +93,7 @@ clear_leftover_turbo(){   # 仅在守护进程不在时由调用点触发
   local v; v=$(read_751)
   case "${v:-x}" in
     0x*) ;;
-    *) log "残留 Turbo 位检查跳过：读不到 0x751（$v）"; return 0 ;;
+    *) log "残留 Turbo 位检查跳过：读不到 0x751（${v}）"; return 0 ;;
   esac
   if [ $(( v & 16 )) -ne 0 ]; then
     ssh_l "$FS_CLI --restore" >/dev/null 2>&1
@@ -112,7 +112,7 @@ quiet)
   ssh_l "del $STOPF" >/dev/null 2>&1
   ssh_l "schtasks /Run /TN $TASK" >/dev/null 2>&1
   sleep 3
-  if proc_running; then : > "$MARK"; log "已进入安静档（cpu_scale=$cs gpu_scale=$gs min_duty=$md）"; else log "任务已拉起但未见 FanPolicy.exe —— 请查 $RLOG"; exit 5; fi
+  if proc_running; then : > "$MARK"; log "已进入安静档（cpu_scale=$cs gpu_scale=$gs min_duty=${md}）"; else log "任务已拉起但未见 FanPolicy.exe —— 请查 $RLOG"; exit 5; fi
   ;;
 boost)
   sub="${2:-on}"
@@ -144,7 +144,7 @@ auto)
     ssh_l '"D:\tool\Open-Mechrevo-FanSlider\bin\Release\net8.0-windows\FanSlider.exe" --restore' >/dev/null 2>&1
     sleep 1
     if proc_running; then
-      log "❌ 硬释放后 FanPolicy.exe 仍在运行（详见 $RLOG）"
+      log "❌ 硬释放后 FanPolicy.exe 仍在运行（详见 ${RLOG}）"
       nlog alert "风扇策略交还失败（进程杀不掉）" "守护进程卡死且硬释放无效，游戏本风扇可能仍被自定义表接管" --persona anna --points "FanPolicy.exe 仍在；已尝试 schtasks /End + taskkill + 上游 --restore" --cause "EC 句柄竞争导致主循环卡死" --advice "手动在游戏本上跑 FanSlider.exe --restore，或重启 GCUBridge 服务"
       exit 6
     fi

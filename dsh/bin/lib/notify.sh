@@ -156,7 +156,7 @@ case "$cmd" in
     out="$NOTIFY_LOGDIR/.notify-app-out.$$"
     [ "$mode" = "auth" ] && NOTIFY_APP_WAIT=200
     if app_run "$mode" "$out"; then cat "$out"; rm -f "$out"; else
-      echo "App 未回执（$mode）；可手动：open -n -a \"$NOTIFY_APP\" --args $mode"; rm -f "$out"
+      echo "App 未回执（${mode}）；可手动：open -n -a \"$NOTIFY_APP\" --args $mode"; rm -f "$out"
     fi
     exit 0
     ;;

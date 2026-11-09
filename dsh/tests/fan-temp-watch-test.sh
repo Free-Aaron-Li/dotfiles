@@ -122,6 +122,6 @@ ck "写 warn 预警"                     'lk "预警：83℃"'
 ck "未落状态文件"                     '[ ! -f "$FANWATCH_STATE" ]'
 
 echo
-echo "结果：通过 $pass / 失败 $fail（临时目录 $T）"
+echo "结果：通过 $pass / 失败 ${fail}（临时目录 ${T}）"
 [ "$fail" = 0 ] || echo "⚠️ 有失败用例，日志见 $LOG"
 exit 0

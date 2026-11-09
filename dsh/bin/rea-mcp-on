@@ -1,0 +1,28 @@
+#!/bin/bash
+# 启用 REA MCP（207 工具）。只改 profile patch 的开关块；dsh-hmr 会热重载，无需重启宿主。
+set -uo pipefail
+PATCH="$HOME/.dsh/profiles/web/cordis.patch.yml"
+BLOCK="$HOME/.files/dsh/etc/rea-mcp.block.yml"
+NOTIFY="$HOME/.files/dsh/bin/lib/notify.sh"
+[ -f "$PATCH" ] || { echo "patch 不存在: $PATCH" >&2; exit 1; }
+[ -f "$BLOCK" ] || { echo "模板不存在: $BLOCK" >&2; exit 1; }
+if grep -q "id: mcp-rea" "$PATCH"; then echo "REA MCP 已是启用状态（${PATCH}）"; exit 0; fi
+cp "$PATCH" "$PATCH.bak-rea-$(date +%Y%m%d-%H%M%S)"
+python3 - "$PATCH" "$BLOCK" <<'PY'
+import sys
+patch, block = sys.argv[1], sys.argv[2]
+text = open(patch).read()
+body = open(block).read().rstrip("\n")
+begin, end = "# >>> rea-mcp BEGIN", "# <<< rea-mcp END"
+if begin not in text or end not in text:
+    sys.exit("patch 里缺少 rea-mcp 开关标记")
+text = text.replace(begin + "\n" + end, begin + "\n" + body + "\n" + end, 1)
+open(patch, "w").write(text)
+PY
+sleep 3
+if grep -q "id: mcp-rea" "$PATCH"; then
+  echo "已启用：mcp-rea 块已写入，207 工具随热重载挂载（约 2–5 秒）"
+  [ -x "$NOTIFY" ] && "$NOTIFY" info "REA MCP 已启用" "207 工具已挂载（热重载，无需重启）" --component rea-mcp --persona anna --no-sound >/dev/null 2>&1
+else
+  echo "写入失败：patch 里仍无 mcp-rea" >&2; exit 1
+fi

@@ -55,7 +55,11 @@ func shorten(_ s: String, _ n: Int) -> String {
     return String(one.prefix(max(1, n - 1))) + "…"
 }
 
-func appLog(_ obj: [String: Any]) {
+func appLog(_ raw: [String: Any]) {
+    var obj = raw
+    obj["pid"] = ProcessInfo.processInfo.processIdentifier
+    obj["ts"] = isoNow()
+    obj["up"] = (ProcessInfo.processInfo.systemUptime * 1000).rounded() / 1000
     guard let d = try? JSONSerialization.data(withJSONObject: obj),
           var line = String(data: d, encoding: .utf8) else { return }
     line = line.replacingOccurrences(of: "\n", with: " ")
@@ -382,6 +386,8 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installEditMenu()        // 先生 2026-09-29：详情窗正文要能手动选中 + ⌘C
+        installCopyKeyMonitor()
         let c = UNUserNotificationCenter.current()
         c.delegate = self
         switch mode {
@@ -393,8 +399,10 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             if let h = opts["hash"] { showDetail(h) } else { NSApp.terminate(nil) }
         case "events": presentList()
         default:
-            // 被通知点击唤起：等 didReceive；8 秒没等到就退出
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            // 被通知点击唤起：等 didReceive。先生 2026-09-29 令「我来决定关闭」⇒ 兜底回收
+            // 从 8s 放宽到 300s，避免窗口还来不及出现就被判成僵尸进程退出。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 300) {
+                appLog(["ev": "watchdog-no-window", "winNil": self.win == nil])
                 if self.win == nil { NSApp.terminate(nil) }
             }
         }
@@ -495,6 +503,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             // 必须用 asyncAfter：模态会话运行在 modalPanel runloop mode 下，
             // default-mode 的 Timer 在 runModal() 期间不会触发（超时失效）。
             DispatchQueue.main.asyncAfter(deadline: .now() + t) {
+                appLog(["ev": "alert-timeout", "after": t])
                 a.window.orderOut(nil)
                 NSApp.abortModal()
             }
@@ -507,12 +516,14 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 
     func showDetail(_ h: String) {
+        appLog(["ev": "showDetail", "hash": h, "mode": mode])
         guard let e = event(h) else {
             let a = NSAlert()
             a.messageText = "找不到这条事件的详情"
             a.informativeText = "hash \(h)\n事件流可能已轮转（只保留最近若干条）。"
             a.addButton(withTitle: "关闭")
             a.runModal()
+            appLog(["ev": "terminate", "why": "event-not-found", "hash": h])
             NSApp.terminate(nil)
             return
         }
@@ -521,9 +532,12 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         present(title: "\(EMOJI[persona] ?? "") \(WHO[persona] ?? "通知") · 详情",
                 body: detailText(e),
                 buttons: [("确认此条", #selector(ackNow(_:))),
-                          ("复制全文", #selector(copyAll)),
+                          ("复制全文", #selector(copyAll(_:))),
                           ("查看事件流", #selector(openLog)),
                           ("关闭", #selector(closeWin))])
+        if ProcessInfo.processInfo.environment["KAGEMUSHA_SELFTEST"] == "1" {
+            runCmdCSelfTest(after: 1.0)
+        }
     }
 
     // 单窗口渲染：详情 / 事件流共用（换内容不叠窗；关旧窗时摘掉 delegate，避免误终止 App）
@@ -588,6 +602,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             bar.heightAnchor.constraint(equalToConstant: 30),
         ])
         if let old = win {
+            appLog(["ev": "present-close-old", "oldTitle": old.title])
             old.delegate = nil
             old.close()
         }
@@ -598,6 +613,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         if animEnabled() { w.alphaValue = 0 }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        w.makeFirstResponder(tv)   // 正文直接可选中（⌘A/⌘C 的响应链终点）
         if animEnabled() {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
@@ -621,14 +637,19 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         autoClickIfRequested()
     }
 
-    /// 自动化测试钩子：`--click "按钮名"` 让窗口自己按下该按钮（用于截图验证确认动画）
+    /// 自动化测试钩子：`--click "按钮名"` 让窗口自己按下该按钮；用 `|` 分隔可连点
+    /// （2026-09-29 加连点，用于回归「先确认此条、再复制全文」时复制是否仍可用）
     func autoClickIfRequested() {
-        guard !autoClicked, let want = opts["click"], !want.isEmpty, let bar = buttonBar else { return }
+        guard !autoClicked, let want = opts["click"], !want.isEmpty, buttonBar != nil else { return }
         autoClicked = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            for case let b as NSButton in bar.arrangedSubviews where b.title == want {
-                b.performClick(nil)
-                return
+        let names = want.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        for (i, name) in names.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9 + Double(i) * 0.8) { [weak self] in
+                guard let self = self, let bar = self.buttonBar else { return }
+                for case let b as NSButton in bar.arrangedSubviews where b.title == name {
+                    b.performClick(nil)
+                    return
+                }
             }
         }
     }
@@ -735,13 +756,20 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         return Int(out[r.upperBound...].prefix { $0.isNumber }) ?? 0
     }
 
+    // 先生 2026-09-29：只禁用「确认」类按钮。原来整排连坐，确认后连「复制全文 / 查看事件流 / 关闭」都点不动。
     func disableBar() {
         guard let bar = buttonBar else { return }
-        for case let b as NSButton in bar.arrangedSubviews { b.isEnabled = false }
+        for case let b as NSButton in bar.arrangedSubviews where b.title.contains("确认") { b.isEnabled = false }
     }
 
     // 先生 2026-09-27：确认要有动画，表明该项已经确定了
     @objc func ackNow(_ sender: NSButton) {
+        let ev = NSApp.currentEvent
+        appLog(["ev": "ackNow", "btn": sender.title, "hash": curHash,
+                "eventType": ev == nil ? "nil" : String(ev!.type.rawValue),
+                "appActive": NSApp.isActive, "keyWindow": win?.isKeyWindow ?? false,
+                "mouse": "\(Int(NSEvent.mouseLocation.x)),\(Int(NSEvent.mouseLocation.y))",
+                "evTs": ev?.timestamp ?? -1])
         let h = curHash
         guard !h.isEmpty else { closeWin(); return }
         disableBar()
@@ -753,9 +781,11 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         let note = ok ? (n > 0 ? "已写入确认记录（\(n) 条）" : "此前已确认，无需重复")
                       : "确认失败（rc=\(rc)）"
         guard let w = win else { return }
+        // 先生 2026-09-29 令「我希望我来决定关闭」：确认后不再自动关窗，
+        // 一律等他点「关闭」或窗口红点（此前确认动画结束就 closeWin，看着像自己关掉）。
         showConfirmOverlay(in: w, mark: ok ? "已确认 ✓" : "确认失败",
-                           note: note, ok: ok, hold: animHold) { [weak self] in
-            self?.closeWin()
+                           note: note, ok: ok, hold: animHold) {
+            appLog(["ev": "ackNow-done-keep-window", "hash": h])
         }
     }
 
@@ -775,13 +805,176 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                            midway: { [weak self] in self?.refreshListInPlace() }) { }
     }
     @objc func openLog() { presentList() }
-    @objc func copyAll() {
+    // 先生 2026-09-29：点「复制全文」剪贴板空 ⇒ 已堵两个真因：
+    //   ① 原实现 `curBody?.string ?? ""`：curBody 为空时反而 clearContents 把剪贴板清成空且无声；
+    //   ② `disableBar()` 连坐禁用整排按钮，先点「确认此条」后复制就完全没反应。
+    @objc func copyAll(_ sender: NSButton) {
+        let body = curBody?.string ?? ""
+        let s = body.isEmpty ? (curText?.string ?? "") : body
+        guard !s.isEmpty else {
+            NSSound.beep()
+            notifyCopyLog("skip: 正文字符数为 0，未动剪贴板")
+            return
+        }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(curBody?.string ?? "", forType: .string)
+        let item = NSPasteboardItem()
+        item.setString(s, forType: .string)
+        item.setString(s, forType: NSPasteboard.PasteboardType("NSStringPboardType"))
+        var ok = pb.writeObjects([item])
+        if !ok { ok = pb.setString(s, forType: .string) }
+        notifyCopyLog("write ok=\(ok) chars=\(s.count)")
+        let old = sender.title
+        sender.title = ok ? "✓ 已复制 \(s.count) 字" : "复制失败"
+        sender.contentTintColor = ok ? .systemGreen : .systemRed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            sender.title = old
+            sender.contentTintColor = nil
+        }
     }
-    @objc func closeWin() { win?.close() }
-    func windowWillClose(_ n: Notification) { curText = nil; NSApp.terminate(nil) }
+
+    // 本轮修 ⌘C 的**端到端自测**（仅 KAGEMUSHA_SELFTEST=1）：先给正文设选区，
+    // 再分别走「主菜单 key equivalent」与「本地按键兜底」两条路，核对剪贴板是否真被写入选区。
+    // 只记长度与是否命中，不记正文内容（详情可能含敏感信息）。
+    func cmdCEvent(windowNumber: Int) -> NSEvent? {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                         timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: windowNumber, context: nil,
+                         characters: "c", charactersIgnoringModifiers: "c",
+                         isARepeat: false, keyCode: 8)
+    }
+
+    func runCmdCSelfTest(after seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            guard let tv = self.curText, let w = self.win else {
+                appLog(["ev": "selftest", "result": "no-view"])
+                NSApp.terminate(nil)
+                return
+            }
+            let full = tv.string as NSString
+            let n = min(12, full.length)
+            tv.setSelectedRange(NSRange(location: 0, length: n))
+            let expect = full.substring(with: NSRange(location: 0, length: n))
+            appLog(["ev": "selftest", "result": "armed", "bodyChars": full.length, "selChars": n])
+
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("__sentinel__", forType: .string)
+            let menuHandled = NSApp.mainMenu?.performKeyEquivalent(with: self.cmdCEvent(windowNumber: w.windowNumber)!) ?? false
+            let pbMenu = NSPasteboard.general.string(forType: .string) ?? "<nil>"
+            appLog(["ev": "selftest", "result": "menu-path", "handled": menuHandled,
+                    "matched": pbMenu == expect, "gotChars": pbMenu.count])
+
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("__sentinel__", forType: .string)
+            if let ev = self.cmdCEvent(windowNumber: w.windowNumber) { NSApp.postEvent(ev, atStart: false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let pbMon = NSPasteboard.general.string(forType: .string) ?? "<nil>"
+                appLog(["ev": "selftest", "result": "monitor-path",
+                        "matched": pbMon == expect, "gotChars": pbMon.count])
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    // 复制动作自证：即使 UI 反馈看不见，也留下可核查的一行（只记成败与字数，不记正文）
+    func notifyCopyLog(_ msg: String, kind: String = "copyAll") {
+        let dir = "\(NSHomeDirectory())/.dsh/logs"
+        let p = "\(dir)/kagemusha-notify.log"
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(kind) \(msg)\n"
+        if !FileManager.default.fileExists(atPath: dir) {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        if let fh = FileHandle(forWritingAtPath: p) {
+            fh.seekToEndOfFile()
+            fh.write(line.data(using: .utf8) ?? Data())
+            try? fh.close()
+        } else {
+            try? line.write(toFile: p, atomically: true, encoding: .utf8)
+        }
+    }
+    // ── 先生 2026-09-29：详情窗正文「鼠标选中 + ⌘C」复制不了 ─────────────────
+    // 根因：本 App 是 accessory（无菜单栏），且此前**从未设置 NSApp.mainMenu**；
+    //   AppKit 的 ⌘C/⌘A 靠主菜单 key equivalent 派发到响应链 ⇒ 没有菜单，正文
+    //   视图再 isSelectable=true 也永远收不到 ⌘C（而「复制全文」按钮一直正常）。
+    // 处置：① 装隐身「编辑」菜单（拷贝/全选）；② 另挂本地按键兜底；两路都写自证日志。
+    func installEditMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "隐藏 Kagemusha Notify",
+                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "退出 Kagemusha Notify",
+                        action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "编辑")
+        let ci = NSMenuItem(title: "拷贝", action: #selector(copySelection(_:)), keyEquivalent: "c")
+        ci.target = self
+        let ai = NSMenuItem(title: "全选", action: #selector(selectAllBody(_:)), keyEquivalent: "a")
+        ai.target = self
+        edit.addItem(ci)
+        edit.addItem(ai)
+        editItem.submenu = edit
+        NSApp.mainMenu = main
+        appLog(["ev": "edit-menu-installed", "topItems": main.numberOfItems])
+    }
+
+    func installCopyKeyMonitor() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] ev in
+            guard let self = self else { return ev }
+            let mods = ev.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods.contains(.command), !mods.contains(.shift), !mods.contains(.option),
+                  let ch = ev.charactersIgnoringModifiers?.lowercased() else { return ev }
+            if ch == "c" { self.copySelection(ev); return nil }
+            if ch == "a" { self.selectAllBody(ev); return nil }
+            return ev
+        }
+        appLog(["ev": "copy-key-monitor-installed"])
+    }
+
+    /// ⌘C：只复制正文里**已选中的那一段**（与「复制全文」区分）
+    @objc func copySelection(_ sender: Any?) {
+        guard let tv = curText else { NSSound.beep(); return }
+        let full = tv.string as NSString
+        let sel = tv.selectedRange()
+        guard sel.length > 0, sel.location + sel.length <= full.length else {
+            NSSound.beep()
+            notifyCopyLog("无选区，正文=\(full.length) 字符", kind: "cmdC")
+            return
+        }
+        let picked = full.substring(with: sel)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        var ok = pb.setString(picked, forType: .string)
+        if !ok {
+            let item = NSPasteboardItem()
+            item.setString(picked, forType: .string)
+            ok = pb.writeObjects([item])
+        }
+        notifyCopyLog("选区=\(picked.count) 字符 ok=\(ok)", kind: "cmdC")
+    }
+
+    @objc func selectAllBody(_ sender: Any?) {
+        curText?.selectAll(nil)
+        notifyCopyLog("全选=\(curText?.string.count ?? 0) 字符", kind: "cmdA")
+    }
+
+    @objc func closeWin() {
+        // 先生 2026-09-29：把「谁关的窗」也记下来（真人点击 / 代码），便于下次复现时定性
+        let ev = NSApp.currentEvent
+        appLog(["ev": "closeWin", "eventType": ev == nil ? "nil" : String(ev!.type.rawValue),
+                "mouse": "\(Int(NSEvent.mouseLocation.x)),\(Int(NSEvent.mouseLocation.y))",
+                "evTs": ev?.timestamp ?? -1])
+        win?.close()
+    }
+    func applicationWillTerminate(_ n: Notification) { appLog(["ev": "willTerminate", "mode": mode]) }
+    func windowWillClose(_ n: Notification) {
+        appLog(["ev": "windowWillClose", "windowTitle": (n.object as? NSWindow)?.title ?? "?"])
+        curText = nil
+        NSApp.terminate(nil)
+    }
 
     // 点击横幅 → 详情
     func userNotificationCenter(_ center: UNUserNotificationCenter,

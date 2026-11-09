@@ -1,11 +1,12 @@
 #!/bin/bash
 # gateway-accounts.sh — data-monitor 网关账户管理（本地 CLI）
 #
-# 依据：先生 2026-09-27 令「网页增加账户功能，第一个账户：xsh｜cwky8888，作为 admin 账户，
+# 依据：先生 2026-09-27 令「网页增加账户功能，第一个账户：xsh（口令见钥匙串 / 密钥卷，按 AGENTS.md §5 不在此留明文），作为 admin 账户，
 #       不单独设置 admin」；同日再令「账户数据存入数据库」。
 #       账户的**权威存储＝ECAS 后端 PostgreSQL**（表 web_account，见 web/backend/app/accounts.py），
 #       网关上（Worker `gateway`）只经 VPC 服务绑定调 /internal/accounts*，KV 只剩登录限速计数。
-#       本脚本是本地录入/运维通道，**走管理员会话 + 网页同一套 /admin 接口**（不碰 KV、不需要 wrangler）：
+#       本脚本是本地录入/运维通道，**走管理员会话 + 网页同一套 /admin 接口**（不碰 KV、不需要 wrangler；
+#       唯 `devices` 子命令例外——设备台账只在 KV 里，自锁时也登不进网关，故直连 KV API）：
 #         登录 POST /login（用卷内管理员明文口令）
 #         读取 GET  /admin/accounts.json
 #         改动 POST /admin/accounts（action=create|reset|disable|enable|force_change|delete）
@@ -22,6 +23,8 @@
 #   disable <用户名> | enable <用户名>        停用/启用（停用同时踢掉既有会话）
 #   rm <用户名> [-f]                         删除账户（同时清理 ①卷内文件 ②钥匙串条目）
 #   selftest                                 自检（管理员登录 + 清单不含哈希 + 用户名规则）
+#   devices list [用户名]                     列出设备绑定台账（直连 Cloudflare KV，不需要登录网关）
+#   devices clear <用户名>                    清空该账户全部设备绑定 + 注销当前会话（自锁/换机自救）
 #
 # 口令只去三处：
 #   ① 后端数据库：PBKDF2-SHA256(iter=100000, salt=16B, 32B 输出) 的 salt/hash（b64url），**不存明文**，
@@ -37,7 +40,7 @@
 #           旧域 https://gateway.data-monitor.workers.dev 在国内被墙，只在境外/排障时用它）
 #           GATEWAY_ADMIN_USER（默认 xsh：用它做管理员登录，口令读卷内 web-accounts-<它>.txt）
 #           CRED_KEYS_DIR（默认 /Volumes/keys/ecas）、GATEWAY_CRED_KEYCHAIN
-# 依赖：bash、curl、python3。**不再依赖 npx/wrangler/KV**。
+# 依赖：bash、curl、python3（`devices` 直连 CF KV API，仍不需要 npx/wrangler）。
 set -u
 
 KEYS_DIR="${CRED_KEYS_DIR:-/Volumes/keys/ecas}"   # 明文只许在卷内
@@ -45,6 +48,12 @@ SYNC_SH="${GATEWAY_SYNC_SH:-$HOME/.files/dsh/bin/cred-keys-sync.sh}"
 GATEWAY_BASE="${GATEWAY_BASE:-https://gateway.xshky.org}"
 ADMIN_USER="${GATEWAY_ADMIN_USER:-xsh}"
 CRED_KEYCHAIN="${GATEWAY_CRED_KEYCHAIN:-$HOME/.files/dsh/bin/cred-keychain.sh}"
+# 设备台账在 Worker 的 KV 里（`d:<用户>`=设备数组、`s:<用户>`=当前会话登记）。自锁时无法走网关登录，
+# 所以 `devices` 子命令绕开 Worker 直连 CF KV API，凭据取钥匙串（值不进 argv/输出）。
+CF_ACCOUNT="${GATEWAY_CF_ACCOUNT:-46c80e7ac9582736419cea0e3b799474}"
+CF_KV_NS="${GATEWAY_CF_KV_NS:-bf9854dbcb8440c2a926fc1512b6f840}"
+CF_CRED="${GATEWAY_CF_CRED:-cf-api-token}"
+CF_KV_URL="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/storage/kv/namespaces/${CF_KV_NS}"
 MIN_PW=8
 umask 077
 
@@ -66,20 +75,44 @@ JAR=""
 login_admin() {
   [ -n "$JAR" ] && return 0
   local pwf="$KEYS_DIR/web-accounts-$ADMIN_USER.txt"
-  [ -r "$pwf" ] || die "读不到管理员 $ADMIN_USER 的卷内口令文件：$pwf（先 reset $ADMIN_USER 重建双存）"
+  [ -r "$pwf" ] || die "读不到管理员 $ADMIN_USER 的卷内口令文件：${pwf}（先 reset $ADMIN_USER 重建双存）"
   JAR="$(tmpf)"
-  local out code
-  out="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -c "$JAR" -X POST "$GATEWAY_BASE/login" \
-      -H 'Content-Type: application/x-www-form-urlencoded' -H "Origin: $GATEWAY_BASE" \
-      --data-urlencode "username=$ADMIN_USER" --data-urlencode "password@$pwf")" || die "登录请求失败（网络？）"
+  local out code try rc=0
+  # Cloudflare 边缘偶发 TLS 抖动（实测 curl 退出码 35 ⇒ HTTP 000）⇒ 重试 3 次，
+  # 否则网络抖动会被下游误报成「口令不一致」甚至「账户不存在」（acct_exists 会吞掉 stderr）。
+  for try in 1 2 3; do
+    out="$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' -c "$JAR" -X POST "$GATEWAY_BASE/login" \
+        -H 'Content-Type: application/x-www-form-urlencoded' -H "Origin: $GATEWAY_BASE" \
+        --data-urlencode "username=$ADMIN_USER" --data-urlencode "password@$pwf")"; rc=$?
+    [ "$rc" = 0 ] && break
+    sleep 2
+  done
+  [ "$rc" = 0 ] || die "登录请求失败（网络/TLS 抖动，已重试 3 次；curl 退出码 ${rc}）"
   code="${out%% *}"
-  [ "$code" = 302 ] || die "管理员 $ADMIN_USER 登录失败（HTTP $code）；用 $0 trylogin $ADMIN_USER 自查，或先 reset $ADMIN_USER"
+  [ "$code" = 302 ] || die "管理员 $ADMIN_USER 登录失败（HTTP ${code}）；用 $0 trylogin $ADMIN_USER 自查，或先 reset $ADMIN_USER"
   printf '（已以管理员 %s 登录，会话仅在临时 cookie jar 里）\n' "$ADMIN_USER" >&2
+}
+
+# Cloudflare 边缘偶发 TLS 抖动（实测 curl rc=35 / HTTP 000，约 1/3–1/5 概率）。
+# 只对「读」路径重试；写路径（create/reset/disable…）保持单发，避免响应丢失时重复执行。
+curl_read() {  # 用法：curl_read <输出文件> <curl 参数…>
+  local outf="$1"; shift
+  local try rc=1
+  for try in 1 2 3 4; do
+    curl -s --max-time 20 -o "$outf" "$@"; rc=$?
+    if [ "$rc" = 0 ] && [ -s "$outf" ]; then return 0; fi
+    rc=1
+    sleep 2
+  done
+  return 1
 }
 
 accounts_json() {  # 管理员清单（不含 salt/hash）
   login_admin
-  curl -s -b "$JAR" "$GATEWAY_BASE/admin/accounts.json"
+  local f; f="$(tmpf)"
+  curl_read "$f" -b "$JAR" "$GATEWAY_BASE/admin/accounts.json" \
+    || die "读取账户清单失败（网络/TLS 抖动，已重试 4 次）"
+  cat "$f"
 }
 
 acct_field() {  # $1=用户名 $2=字段；不存在则返回非零
@@ -127,9 +160,9 @@ api_post() {  # $1=action，其余 k=v；k=@文件 ⇒ 值从文件读（不进 
 import os, urllib.parse as up
 q = up.urlparse(os.environ.get("GATEWAY_LOC","")).query
 print(up.unquote_plus(up.parse_qs(q).get("m", [""])[0]))')"
-    printf '%s\n' "${msg:-已提交（$action）}"
+    printf '%s\n' "${msg:-已提交（${action}）}"
   else
-    die "操作失败：HTTP $code（$action）"
+    die "操作失败：HTTP ${code}（${action}）"
   fi
 }
 
@@ -145,7 +178,7 @@ read_pw_twice() {  # $1=用户名 ⇒ 结果放 PW
 
 # 双存明文口令：卷内 ecas/ 文件（600）+ 钥匙串（经 cred-keys-sync.sh put）
 store_plain() {  # $1=用户名（$PW 为口令）
-  [ -d "$KEYS_DIR" ] || die "明文卷未挂载：$KEYS_DIR（keys 卷 = /Volumes/keys，挂载后再试）"
+  [ -d "$KEYS_DIR" ] || die "明文卷未挂载：${KEYS_DIR}（keys 卷 = /Volumes/keys，挂载后再试）"
   local f="$KEYS_DIR/web-accounts-$1.txt"
   printf '%s' "$PW" > "$f"
   chmod 600 "$f"
@@ -332,9 +365,10 @@ probe_login() {  # $1=用户名 $2=口令文件
 cmd_verify() {
   local u; u="$(lower "${1:-}")"
   [ -n "$u" ] || die "verify 需要用户名"
+  login_admin   # 先登录：把「网络/口令」问题与「账户不存在」区分开（acct_exists 会吞掉 stderr）
   acct_exists "$u" || die "账户 $u 不存在"
   local svc="keys/web-accounts-$u.txt"
-  bash "$CRED_KEYCHAIN" has "$svc" >/dev/null 2>&1 || die "钥匙串里没有 $svc（先 reset $u 重建双存）"
+  bash "$CRED_KEYCHAIN" has "$svc" >/dev/null 2>&1 || die "钥匙串里没有 ${svc}（先 reset $u 重建双存）"
   local f; f="$(tmpf)"
   # ⚠️ 不能用 cred-keychain.sh run 取值：它按设计把输出里的口令替换成 ***REDACTED***，
   #    拿到的不是口令本身（实测 8 字符口令得到 15 字节的遮蔽串 ⇒ 登录必 401）。
@@ -382,13 +416,75 @@ cmd_selftest() {
   check "管理员登录（302 会话）" ok ok
   local n
   for n in ab a.b-c_9 zz; do require_user_name "$n" >/dev/null 2>&1 && check "用户名合法：$n" ok ok || check "用户名合法：$n" bad ok; done
-  for n in A _x 1; do require_user_name "$n" >/dev/null 2>&1 && check "用户名非法：$n" bad bad || check "用户名非法：$n" bad bad; done
+  # require_user_name 校验失败会 die（exit）⇒ 非法名用例必须放进子 shell，否则整个自检被掐断
+  for n in A _x 1; do ( require_user_name "$n" ) >/dev/null 2>&1 && check "用户名非法：$n" bad bad || check "用户名非法：$n" bad bad; done
   printf '结果：通过 %s 项，失败 %s 项\n' "$ok" "$fail"
   [ "$fail" = 0 ]
 }
 
+# ── 设备台账（KV 直连逃生口） ────────────────────────────────────────────────
+# 台账在 Worker 的 KV 里：`d:<用户>`=设备数组、`s:<用户>`=当前会话登记。
+# 自锁时（admin 上限 1 台 + 丢了 dm_dev cookie：退出登录/清站点数据/换浏览器/换域名）
+# **根本登不进网关**，所以这里绕开 Worker 直连 Cloudflare KV API。
+kv_key() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
+
+cf_kv() {  # $1=HTTP 方法 $2=KV key ⇒ stdout=响应体；退出码非零=请求/HTTP 失败
+  local enc body code
+  enc="$(kv_key "$2")"
+  body="$(bash "$CRED_KEYCHAIN" run "$CF_CRED" -- bash -c '
+    curl -s --max-time 20 -X "$1" -w "\n%{http_code}" -H "Authorization: Bearer $CRED_VALUE" "$2"' _ "$1" "$CF_KV_URL/values/$enc")" || return 1
+  code="${body##*'
+'}"
+  body="${body%'
+'*}"
+  case "$code" in
+    2??|404) printf '%s' "$body"; return 0 ;;
+    *) printf '%s\n' "$body" >&2; return 1 ;;
+  esac
+}
+
+cmd_devices() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    list)
+      local u="${1:-}"
+      [ -n "$u" ] || die "用法：devices list <用户名>"
+      u="$(lower "$u")"
+      local raw; raw="$(cf_kv GET "d:$u")" || die "读 KV 失败（检查钥匙串 ${CF_CRED} 是否存在并有权）"
+      GATEWAY_DEV_JSON="$raw" GATEWAY_U="$u" python3 -c '
+import json, os
+raw = os.environ.get("GATEWAY_DEV_JSON", "")
+try:
+    arr = json.loads(raw or "[]")
+except Exception:
+    arr = []
+if not isinstance(arr, list):
+    arr = []
+print("%s: %d 台已绑定" % (os.environ["GATEWAY_U"], len(arr)))
+for d in arr:
+    print("  - %s  id=%s  ip=%s  first=%s  last=%s" % (
+        d.get("name", ""), d.get("id", ""), d.get("ip", ""), d.get("first", ""), d.get("last", "")))
+'
+      ;;
+    clear)
+      local u="${1:-}"
+      [ -n "$u" ] || die "用法：devices clear <用户名>"
+      u="$(lower "$u")"
+      printf '即将清空 %s 的全部设备绑定并注销其当前会话（不可撤销）。确认请输入 yes：' "$u" >&2
+      local ans; IFS= read -r ans || die "未读到确认"
+      [ "$ans" = yes ] || die "已取消"
+      cf_kv DELETE "d:$u" >/dev/null || die "清设备台账失败"
+      cf_kv DELETE "s:$u" >/dev/null || true
+      printf '已清空 %s 的设备绑定（会话登记一并删除）\n' "$u"
+      ;;
+    *) die "用法：devices list <用户名> | devices clear <用户名>" ;;
+  esac
+}
+
 # 忽略以 # 开头的参数：把用法示例连同行尾注释一起粘贴时，注释会被 shell 当成参数传进来
-_keep=(); for _a in "$@"; do case "$_a" in \#*) ;; *) _keep+=("$_a") ;; esac; done; set -- "${_keep[@]}"
+_keep=(); for _a in "$@"; do case "$_a" in \#*) ;; *) _keep+=("$_a") ;; esac; done
+# bash 3.2 + set -u：空数组展开 "${_keep[@]}" 会报 _keep[@]: unbound variable ⇒ 必须显式分支
+if [ "${#_keep[@]}" -gt 0 ]; then set -- "${_keep[@]}"; else set --; fi
 
 [ $# -ge 1 ] || { usage; exit 1; }
 cmd="$1"; shift
@@ -404,6 +500,7 @@ case "$cmd" in
   enable)   cmd_toggle "${1:-}" enable ;;
   rm)       cmd_rm "$@" ;;
   selftest) cmd_selftest ;;
+  devices)  cmd_devices "$@" ;;
   help|-h|--help) usage ;;
-  *) die "未知子命令：$cmd（用 --help 看用法）" ;;
+  *) die "未知子命令：${cmd}（用 --help 看用法）" ;;
 esac

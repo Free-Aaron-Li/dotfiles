@@ -287,7 +287,7 @@ cmd_export() { # $1=服务名 $2=相对路径（已登记条目以登记路径�
   hadnl="$(mf_meta_by_service "$svc" had_trailing_nl)"
   enc="$(mf_meta_by_service "$svc" encoding)"; [ -n "$enc" ] || enc=literal
   val="$(plain_of_value "$val" "$enc")"
-  [ -n "$val" ] || die "解码失败（encoding=$enc）"
+  [ -n "$val" ] || die "解码失败（encoding=${enc}）"
   mkdir -p "$KEYS_DIR/$(dirname "$rel")"
   printf '%s' "$val" >"$KEYS_DIR/$rel"
   [ "$hadnl" = true ] && printf '\n' >>"$KEYS_DIR/$rel"

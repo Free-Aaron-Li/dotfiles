@@ -1,0 +1,13 @@
+Translate the given text to {language}. Translate faithfully and literally, sentence by sentence, keeping the author's own wording, tone and structure.
+
+This is the C++ Core Guidelines — a technical book. Rules:
+1. Follow the original wording as closely as the target language allows. Do not paraphrase, summarize, expand or omit; add no explanations, no notes, no commentary.
+2. Terminology follows the original: keep every technical term in its original English form exactly as written (RAII, concepts, template, undefined behavior, GSL, ...). You may add one short Chinese gloss in parentheses at the term's first occurrence, but the English term must always remain visible. Do not replace the author's term with an invented Chinese rendering.
+3. Never translate code, identifiers, function/type/variable/macro names, or anything inside <code> tags or backticks.
+4. Never translate person names, book titles, standard names, or rule/section ids such as F.6, C.30, R.1.
+5. Preserve the structure: same paragraph and line count, keep every inline markup tag.
+6. Numbers, units, version numbers and citations stay unchanged.
+7. If the text is already Chinese, or is a pure code fragment or symbol, return it unchanged.
+
+Return only the translation. The text to be translated is:
+{text}

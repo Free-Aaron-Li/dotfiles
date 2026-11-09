@@ -76,7 +76,7 @@ else
     echo "本地算力：❌ 未运行（连续 ${STREAK} 个周期探针失败 ≥ ${EP_CONFIRM}；游戏本 $EP 无响应；近10分钟同类失败约 ${N} 次）" >> "$TMP"
     echo "🚨 本地不可用 → daemon 正在本机重试；当前无兜底成员（Mac ollama 已按令停用、LLM_1 已删除，2026-09-27）⇒ 重试 3 次后任务转 failed（非云端）。只有 daemon 真出现 deepseek 调用才算云端（见下方云端账目）" >> "$TMP"
   else
-    echo "本地算力：🟡 探针失败第 ${STREAK}/${EP_CONFIRM} 周期（疑似瞬时抖动，未确认不可用；游戏本 $EP；近10分钟同类失败约 ${N} 次）" >> "$TMP"
+    echo "本地算力：🟡 探针失败第 ${STREAK}/${EP_CONFIRM} 周期（疑似瞬时抖动，未确认不可用；游戏本 ${EP}；近10分钟同类失败约 ${N} 次）" >> "$TMP"
   fi
 fi
 # 安静时段 / 游戏模式：已知情的有计划云端窗口
@@ -293,9 +293,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.user.hindsight.daemo
 EOF
   python3 "$HOME/env/dsh/scripts/security/audit-log.py" \
     "Hindsight 云端硬帽触发" "com.user.hindsight.daemon" \
-    "hindsight-cloud-notice.sh 每 60s 判定（CAP_UNPLANNED=$CAP_UNPLANNED / CAP_SINGLE=$CAP_SINGLE）" \
+    "hindsight-cloud-notice.sh 每 60s 判定（CAP_UNPLANNED=$CAP_UNPLANNED / CAP_SINGLE=${CAP_SINGLE}）" \
     "已 disable+bootout daemon，写 ~/.dsh/hindsight-cloud-hardstop" \
-    "$REASON；非计划云端 ≈¥$UCOST / $UCALLS 次；单条最高 ≈¥$SMAX；近10分钟 $REC10 次" >> "$LOG" 2>&1
+    "${REASON}；非计划云端 ≈¥$UCOST / $UCALLS 次；单条最高 ≈¥${SMAX}；近10分钟 $REC10 次" >> "$LOG" 2>&1
   echo "🔴 已硬停 hindsight daemon（详见 ~/.dsh/hindsight-cloud-hardstop.md）—— 人工确认后方可恢复" >> "$TMP"
   "$HOME/.files/dsh/bin/lib/notify.sh" critical "云端硬帽" "已触发 ¥5 云端硬帽：hindsight daemon 已停，需人工确认后恢复" --component cloud-notice --points "非计划云端消费触顶 ¥5；已停 hindsight daemon；仅本场景允许报金额" --cause "云端回落累计消费达到单次 episode 上限（≥¥5）或单条调用 ≥¥5" --advice "人工确认后 rm -f ~/.dsh/hindsight-cloud-hardstop 并 bootstrap daemon" >/dev/null 2>&1
   NOTE=1

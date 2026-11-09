@@ -1,4 +1,8 @@
 #!/bin/bash
+# PATH 修正（2026-10-16）：launchd 启动的作业 PATH 极简，node（/opt/homebrew/bin/node）不在其中，
+#   会让 user_idle_secs() 报 "node: command not found" ⇒「先生消息空闲」恒为空 ⇒ 停机/升档判据失效。
+#   追加在末尾（不覆盖既有解析顺序，行为零变化；只是让 node 可被找到）。
+export PATH="$PATH:/opt/homebrew/bin"
 # hindsight 日夜路由（用户 2026-09-18 决策 v2）
 #   白天（day）：主 = 游戏本 qwen3:8b 全功率，兜底本机 Mac qwen3-4b-16k
 #   夜间（night）：00:00–09:00 窗口内且「最近 30 分钟无会话活动」才降档
@@ -590,7 +594,7 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
      if [ "${cas:-0}" -gt 0 ]; then
         [ "$ts" = "$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)" ] || {
            echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"
-           log "连接错误（$ts）是 HTTP 错误的级联 ⇒ 不清池（避免打断在跑任务）"
+           log "连接错误（${ts}）是 HTTP 错误的级联 ⇒ 不清池（避免打断在跑任务）"
         }
         return 0
      fi
@@ -619,7 +623,7 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
   case "$stuck_ticks" in ''|*[!0-9]*) stuck_ticks=2 ;; esac
   ts_sec=$(date -j -f "%Y-%m-%d %H:%M:%S" "${ts%%,*}" +%s 2>/dev/null || echo 0)
   case "$ts_sec" in ''|*[!0-9]*) ts_sec=0 ;; esac
-  [ "$ts_sec" -gt 0 ] || { log "连接错误（$ts）时间戳不可解析 ⇒ 不清池"; return 0; }
+  [ "$ts_sec" -gt 0 ] || { log "连接错误（${ts}）时间戳不可解析 ⇒ 不清池"; return 0; }
   now_s=$(date +%s); err_age=$(( now_s - ts_sec ))
   [ "$err_age" -ge "$stuck_secs" ] || return 0   # (1) 太新：给 daemon 自愈机会（不记日志、不计数）
   alive=0
@@ -647,7 +651,7 @@ pool_clear_if_new_error(){   # ★ 2026-09-26：本地 ollama 被停/重启后 d
      : > "$stuck_file" 2>/dev/null
      [ "$ts" = "$(cat "$HOME/.dsh/.hindsight-last-ollama-error" 2>/dev/null)" ] || {
         echo "$ts" > "$HOME/.dsh/.hindsight-last-ollama-error"
-        log "连接错误（$ts）不满足卡死判据（busy=$busy alive=$alive 最后活动 ${last_act:-无}）⇒ 不清池（交 daemon 自愈重试）"
+        log "连接错误（${ts}）不满足卡死判据（busy=$busy alive=$alive 最后活动 ${last_act:-无}）⇒ 不清池（交 daemon 自愈重试）"
      }
      return 0
   fi
@@ -677,7 +681,7 @@ apply_route(){
   launchctl kickstart -k "gui/$(id -u)/com.user.hindsight.daemon" >/dev/null 2>&1
   local info; info="$(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)"
   log "已切 $1 路由：$info"
-  [ "$prev" = "$1" ] || nlog info "Hindsight 路由已切 $1 档" "$info（daemon 已重启清池）" --persona anna --cause "档位归一：${prev:-未知} → $1"
+  [ "$prev" = "$1" ] || nlog info "Hindsight 路由已切 $1 档" "${info}（daemon 已重启清池）" --persona anna --cause "档位归一：${prev:-未知} → $1"
 }
 cool_down(){   # ★ 2026-09-26 先生令：night 档改用游戏本（不再停机），改为「GPU 限频降噪 + 低并发」
   laptop_nostart_clear   # night 档要游戏本在岗，别落「不要让显存守护拉起」的标
@@ -939,7 +943,7 @@ case "$MODE" in
         log "宽限中（会话 ${sidle}s / 先生 ${uidle}s < ${STOP_AFTER}s）→ 保持现状"
      fi ;;
   status)    QF=""; if quiet_force_active; then QF="｜强制安静：开（至 $(date -r "$(quiet_force_expiry)" '+%m-%d %H:%M')，窗口外也保持 night 档 + 限频）"; fi
-             [ -f "$HOME/.dsh/mac-ollama-ours" ] && QF="$QF｜本机 Mac ollama：按需拉起中（用完归还）"; [ -f "$QUIET_FORCE" ] && QF="｜强制安静：开（窗口外也保持 night 档 + 限频）"
+             [ -f "$HOME/.dsh/mac-ollama-ours" ] && QF="${QF}｜本机 Mac ollama：按需拉起中（用完归还）"; [ -f "$QUIET_FORCE" ] && QF="｜强制安静：开（窗口外也保持 night 档 + 限频）"
              echo "当前档位: $(grep -E '^HINDSIGHT_ROUTE_TIER=' "$ENV" | cut -d= -f2)${GPU_CAPPED:+（游戏本 GPU 限频中）}"
              MC=$(grep -E '^HINDSIGHT_API_LLM_MAX_CONCURRENT=' "$ENV" | cut -d= -f2)
              echo "主 LLM: $(grep -E '^HINDSIGHT_API_LLM_MODEL=' "$ENV" | cut -d= -f2) @ $(grep -E '^HINDSIGHT_API_LLM_BASE_URL=' "$ENV" | cut -d= -f2)｜并发 ${MC:-默认 32（该档未设并发上限）}"

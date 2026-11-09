@@ -5,6 +5,11 @@
 #   launchd 每次拉起（开机/崩溃重启/kickstart）时，先查 registry 最新版，
 #   有新版则 npm install -g 升级（保持 npm 单实例，不引入 npx 多实例坑），再启动 web。
 # 注意：升级会还原 dsh-client-connection 补丁（createApiClient?.()），需重打。
+#
+# 2026-11-03 加固（先生令）：升级被打断会留下半装的包 + 被摘掉的 bin 软链（2026-11-02 事故），
+#   旧逻辑随后直接 `exec /opt/homebrew/bin/dsh` ⇒ `No such file or directory`，不告警、不失败标记，
+#   `dp-start` 表现为「点了没反应」。现加「二进制可用性前置」：
+#   lib/dsh-web-preflight.sh 先自检+自愈（重建软链 / 按版本重装），自愈不通就 exit 78 + alert。
 
 export PATH="/Users/lijc/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # 2026-09-18 修复：必须含 ~/.local/bin —— 否则 launchd 拉起的 dsh web 进程内找不到 memsearch/uvx 等用户级工具，
@@ -29,7 +34,7 @@ auto_upgrade() {
     TAG="${DSH_UPGRADE_TAG:-latest}"
     CURRENT=$(python3 -c "import json; print(json.load(open('/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/package.json'))['version'])" 2>/dev/null)
     REMOTE=$(curl -s -m 8 "https://registry.npmjs.org/@deepseek-ai/dsh/$TAG" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('version',''))" 2>/dev/null)
-    if [[ -z "$REMOTE" ]]; then log "版本检查: 查询失败（tag=$TAG），继续用 $CURRENT 启动"; return 0; fi
+    if [[ -z "$REMOTE" ]]; then log "版本检查: 查询失败（tag=${TAG}），继续用 $CURRENT 启动"; return 0; fi
     DECISION=$(python3 - "$CURRENT" "$REMOTE" <<'PYX'
 import re, sys
 def parse(v):
@@ -57,11 +62,11 @@ PYX
 )
     case "$DECISION" in
       UP)
-        log "发现新版: ${CURRENT} -> ${REMOTE}（tag=$TAG），自动升级..."
+        log "发现新版: ${CURRENT} -> ${REMOTE}（tag=${TAG}），自动升级..."
         mkdir -p "$HOME/.npm-upgrade-cache"
         if npm install -g "@deepseek-ai/dsh@$REMOTE" --cache "$HOME/.npm-upgrade-cache" >> "$LOG" 2>&1; then
             log "升级成功 -> $REMOTE"
-            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "DSH 本体已自动升级" "${CURRENT} → ${REMOTE}（tag=$TAG）；本次启动即使用新版本" --component dsh-core --persona anna --cause "launchd 启动前检测到远端更新（semver 只升不降）" --advice "如需回退：npm install -g @deepseek-ai/dsh@${CURRENT}" >/dev/null 2>&1 || true
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "DSH 本体已自动升级" "${CURRENT} → ${REMOTE}（tag=${TAG}）；本次启动即使用新版本" --component dsh-core --persona anna --cause "launchd 启动前检测到远端更新（semver 只升不降）" --advice "如需回退：npm install -g @deepseek-ai/dsh@${CURRENT}" >/dev/null 2>&1 || true
             local PATCH="/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/client.js"
             # 只在目标串确实存在时重打（2026-09-25：上游已移除该串，旧逻辑必然误报 WARN）
             if [[ -f "$PATCH" ]] && grep -q 'transport?\.createApiClient()' "$PATCH" 2>/dev/null && ! grep -q 'createApiClient?\.()' "$PATCH" 2>/dev/null; then
@@ -71,11 +76,45 @@ PYX
         else
             log "WARN 自动升级失败，继续用当前版本启动"
         fi ;;
-      DOWN) log "版本检查: 当前 $CURRENT 高于 $TAG（${REMOTE}）→ 保持不回退（2026-09-25 修复降级陷阱）" ;;
+      DOWN) log "版本检查: 当前 $CURRENT 高于 ${TAG}（${REMOTE}）→ 保持不回退（2026-09-25 修复降级陷阱）" ;;
       *)    log "版本检查: 当前 $CURRENT / $TAG=${REMOTE}（无需升级）" ;;
     esac
 }
 
+# —— 单例守卫（根治方案 C，2026-10-16 先生令）——
+# 3080 上已有宿主在应答时让位：避免与 launchd KeepAlive 抢端口（EADDRINUSE 风暴）。
+# 命中时不得写「=== dsh web 启动 ===」，否则 dsh-startup-watch 会误判为新启动。
+GUARD="$HOME/.files/dsh/bin/lib/dsh-web-guard.sh"
+if [ -x "$GUARD" ]; then
+    GUARD_OUT=$("$GUARD" 2>/dev/null); GUARD_RC=$?
+    if [ "$GUARD_RC" -eq 0 ]; then
+        log "[守卫] ${GUARD_OUT:-3080 已有宿主在服务}，本次启动让位（exit 0）"
+        exit 0
+    fi
+fi
+
+# —— dsh 二进制可用性前置（2026-11-03）：失败就明确失败，不再静默 exec 不存在的路径 ——
+PREFLIGHT="$HOME/.files/dsh/bin/lib/dsh-web-preflight.sh"
+ensure_dsh_bin() {
+    if [ ! -x "$PREFLIGHT" ]; then
+        log "WARN 缺 preflight 脚本（${PREFLIGHT}），跳过可用性前置"
+        return 0
+    fi
+    if /bin/bash "$PREFLIGHT" >> "$LOG" 2>&1; then return 0; fi
+    log "❌ FATAL dsh 二进制不可用（preflight 退出非 0，详见上方 [preflight] 行）——放弃本次启动"
+    bash "$HOME/.files/dsh/bin/lib/notify.sh" alert \
+        "DSH 无法启动：dsh 二进制缺失/不可执行" \
+        "preflight 自愈失败，launchd 本轮放弃启动（dp-start 会表现为没反应）" \
+        --component dsh-web --persona kagemusha \
+        --cause "多为 npm 全局升级被中断，把 /opt/homebrew/bin/dsh 软链摘掉" \
+        --advice "手工修：npm install -g @deepseek-ai/dsh@<当前版本>，再 dp-restart" >/dev/null 2>&1 || true
+    return 78
+}
+
+ensure_dsh_bin || exit 78
+
 log "=== dsh web 启动 ==="
 auto_upgrade
+# 升级会替换整个包目录（npm 先摘 bin 软链再接回），中途被打断就回到半装态 ⇒ 升级后再验一次
+ensure_dsh_bin || exit 78
 exec /opt/homebrew/bin/dsh web --no-open >> "$LOG" 2>&1

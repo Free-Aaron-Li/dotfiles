@@ -97,7 +97,7 @@ if [[ $(wc -l < "$LOG" 2>/dev/null || echo 0) -gt 2000 ]]; then
     tail -n 1500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
 fi
 
-log "=== 结束（$RESULT）==="
+log "=== 结束（${RESULT}）==="
 if [[ "$RESULT" == "OK" ]]; then
     audit "OK$SUMMARY"
 else

@@ -73,7 +73,7 @@ compat_gate() {   # $1 = pkg@ver；0=放行 1=拦截（原因写日志 + /tmp/ds
         printf '%s\n' "$out" > /tmp/dsh-compat-reason.txt
         return 1
     fi
-    [[ -n "$out" ]] && log "   ℹ️ 兼容闸门放行（$out）"
+    [[ -n "$out" ]] && log "   ℹ️ 兼容闸门放行（${out}）"
     return 0
 }
 
@@ -273,7 +273,7 @@ gate_check() {   # $1 = 重启前的日志行数（只检查增量）
         printf '%s\n' "$hit" | cut -c1-170 | sed 's/^/      /' | tee -a "$LOG"
         return 1
     fi
-    log "   ✅ 门禁通过（HTTP $code，日志无致命标记）"; return 0
+    log "   ✅ 门禁通过（HTTP ${code}，日志无致命标记）"; return 0
 }
 
 rollback() {   # 真回滚：恢复快照并重装（旧版只 kickstart、根本没恢复 —— 本次事故的缺口）
@@ -283,7 +283,7 @@ rollback() {   # 真回滚：恢复快照并重装（旧版只 kickstart、根�
     cp "$SNAP/pnpm-lock.yaml" "$PROFILE/" 2>/dev/null
     ( cd "$PROFILE" && pnpm install >/dev/null 2>&1 )
     launchctl kickstart -k "gui/$(id -u)/$LABEL"
-    if gate_check "$n"; then log "✅ 已回滚并恢复健康"; else log "❌ 回滚后仍不健康 —— 需人工介入（看 $DP_LOG）"; fi
+    if gate_check "$n"; then log "✅ 已回滚并恢复健康"; else log "❌ 回滚后仍不健康 —— 需人工介入（看 ${DP_LOG}）"; fi
 }
 
 # --- 主流程 ---
@@ -353,7 +353,7 @@ for ENTRY in "${UPDATES[@]}"; do
     # ①.5 宿主版本兼容闸门：宿主下限高于本机 dsh 的候选一律拦截（2026-09-25 事故）
     if ! compat_gate "$CAND"; then
         reason=$(head -1 /tmp/dsh-compat-reason.txt 2>/dev/null | cut -c1-120)
-        report_append "- ⛔ $PKG: $OLD → ${NEW}（宿主不兼容，已拦截：$reason）"
+        report_append "- ⛔ $PKG: $OLD → ${NEW}（宿主不兼容，已拦截：${reason}）"
         continue
     fi
     # ② --auto 必须点名授权（DP_ALLOW），否则只报告不应用
@@ -390,7 +390,7 @@ if [[ -n "$(ls "$SNAP" 2>/dev/null)" ]]; then
     if [[ "${DP_NO_RESTART:-0}" == "1" ]]; then
         # 遵先生纪律：agent 不替先生重启 dsh web。只应用、不重启，重启时机由先生选。
         log "⏸ DP_NO_RESTART=1：更新已应用但不重启（先生自选时机重启生效）"
-        report_append "## 结果：⏸ 已应用，等待先生重启生效（回滚快照：$SNAP）"
+        report_append "## 结果：⏸ 已应用，等待先生重启生效（回滚快照：${SNAP}）"
         report_append ""
         log "=== 结束 ==="
         exit 0
@@ -409,7 +409,7 @@ if [[ -n "$(ls "$SNAP" 2>/dev/null)" ]]; then
         report_append "## 结果：✅ dsh web 健康（HTTP 正常，启动日志无致命标记）"
     else
         report_append "## 结果：❌ 健康门禁失败，已自动回滚到 $SNAP"
-        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "插件更新后健康门禁失败，已回滚" "快照 $SNAP；dsh web 启动异常 → 已恢复到更新前状态" --component plugin-updater --persona kagemusha --cause "启动日志命中 FATAL_RE 或 HTTP 探测失败" --advice "查看 $REPORT 与 /tmp/dsh-web.log" >/dev/null 2>&1 || true
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "插件更新后健康门禁失败，已回滚" "快照 ${SNAP}；dsh web 启动异常 → 已恢复到更新前状态" --component plugin-updater --persona kagemusha --cause "启动日志命中 FATAL_RE 或 HTTP 探测失败" --advice "查看 $REPORT 与 /tmp/dsh-web.log" >/dev/null 2>&1 || true
         rollback
     fi
     report_append ""

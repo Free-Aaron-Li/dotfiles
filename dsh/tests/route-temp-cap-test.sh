@@ -40,7 +40,7 @@ chmod +x "$TMP/bin/ssh"
 
 # 抽函数区（到主流程 case 之前）
 N=$(grep -n '^case "\$MODE" in' "$ROUTE" | head -1 | cut -d: -f1)
-if [ -z "$N" ] || [ "$N" -lt 100 ]; then echo "抽不到函数区边界（N=$N）"; exit 2; fi
+if [ -z "$N" ] || [ "$N" -lt 100 ]; then echo "抽不到函数区边界（N=${N}）"; exit 2; fi
 sed -n "1,$((N-1))p" "$ROUTE" > "$TMP/funcs.sh" || exit 2
 
 export HOME="$HOME_T"

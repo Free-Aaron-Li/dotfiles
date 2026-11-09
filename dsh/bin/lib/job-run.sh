@@ -43,6 +43,6 @@ dt=$(( $(date +%s) - t0 ))
 if [ "$rc" -eq 0 ]; then
   [ "$quiet" = "0" ] && notify info "完成" "耗时 ${dt}s" --component "$comp"
 else
-  notify alert "失败" "exit=$rc，耗时 ${dt}s；日志 $logf" --component "$comp"
+  notify alert "失败" "exit=${rc}，耗时 ${dt}s；日志 $logf" --component "$comp"
 fi
 exit "$rc"

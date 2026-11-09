@@ -60,7 +60,7 @@ fails=$(wc -l < "$DIR/llm-failures-60min.txt" 2>/dev/null | tr -d ' ')
   echo "# dsh 故障现场快照"
   echo "时间: $(date '+%F %T %Z')"
   echo "原因: $REASON"
-  echo "宿主日志: $WEBLOG（$(wc -l < "$WEBLOG" 2>/dev/null | tr -d ' ') 行）"
+  echo "宿主日志: ${WEBLOG}（$(wc -l < "$WEBLOG" 2>/dev/null | tr -d ' ') 行）"
   echo "监听端口: $PORT"
   echo "近 60min 会话失败文件数: ${fails:-0}"
   echo

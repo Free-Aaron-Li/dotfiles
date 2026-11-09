@@ -172,7 +172,7 @@ case "${1:-tick}" in
     exit 0;;
 esac
 
-if ! [[ "$temp" =~ ^[0-9]+$ ]]; then log "探针未取到温度（probe=$s）⇒ 跳过"; exit 0; fi
+if ! [[ "$temp" =~ ^[0-9]+$ ]]; then log "探针未取到温度（probe=${s}）⇒ 跳过"; exit 0; fi
 
 phase=$(st_get phase)
 if [ "$phase" = "panic" ]; then
@@ -194,7 +194,7 @@ if [ "$phase" = "panic" ]; then
       "$(date '+%F %T')" "$peak" "$temp" "$secs" "${rpm0:-?}" "$rpm_now" "$why" >> "$REPORT"
     nlog info "✅ FanBoost 已交还 EC" "峰值 ${peak}℃ → 现在 ${temp}℃｜保持 ${secs}s｜RPM ${rpm0:-?}→${rpm_now}" \
       --component laptop-fan --persona anna \
-      --points "$why；温度已降到 Windows/EC 能独立接手的水平（交还线 ${HANDOVER_TEMP}℃）；FanBoost 共保持 ${secs}s" \
+      --points "${why}；温度已降到 Windows/EC 能独立接手的水平（交还线 ${HANDOVER_TEMP}℃）；FanBoost 共保持 ${secs}s" \
       --advice "后续由 EC/Windows 自动调度接管；再次上到 ${T_PANIC}℃ 我会立即重新满速"
     if [ "$owner" = "us" ]; then restore_now "$pid"; else log "FanBoost 由守护进程持有（owner=daemon）⇒ 不做 auto，交回守护进程阈值逻辑"; fi
     st_clear; exit 0; }
@@ -234,7 +234,7 @@ if [ "$phase" = "panic" ]; then
     st_save "${rep:-0}" 1; exit 0
   fi
   st_save
-  log "高温中：${temp}℃（峰值 ${peak}℃，起点 ${temp0}℃，已 ${secs}s，cool_ticks=$cool_ticks，hold70=$hold70）"
+  log "高温中：${temp}℃（峰值 ${peak}℃，起点 ${temp0}℃，已 ${secs}s，cool_ticks=${cool_ticks}，hold70=${hold70}）"
   exit 0
 fi
 
@@ -261,7 +261,7 @@ fi
 if [ "$temp" -ge "$T_PANIC" ]; then
   owner=$(ensure_boost "$b751")
   rpm0=$(read_rpm)
-  log "🔥 高温预警：GPU ${temp}℃ ≥ ${T_PANIC}℃ ⇒ 提示 + FanBoost（owner=$owner，0x751=${b751:-?}，RPM=$rpm0）"
+  log "🔥 高温预警：GPU ${temp}℃ ≥ ${T_PANIC}℃ ⇒ 提示 + FanBoost（owner=${owner}，0x751=${b751:-?}，RPM=${rpm0}）"
   if [ "$owner" = "failed" ]; then
     nlog critical "🔥 高温预警：FanBoost 未能开启" "GPU ${temp}℃（≥${T_PANIC}℃），尝试开启满速失败，0x751=${b751:-未知}" \
       --persona kagemusha --points "温度 ${temp}℃，功耗 ${power}W，SM ${sm}MHz，duty CPU ${dc}/GPU ${dg}" \
@@ -270,7 +270,7 @@ if [ "$temp" -ge "$T_PANIC" ]; then
   else
     nlog critical "🔥 高温预警：GPU ${temp}℃ —— FanBoost 已开" "达到 ${T_PANIC}℃ 阈值，已满速（100%）并同步降算力档" \
       --persona kagemusha \
-      --points "温度 ${temp}℃，功耗 ${power}W，SM ${sm}MHz；转速 ${rpm0} RPM；duty CPU ${dc}/GPU ${dg}；FanBoost 位 0x751=${b751:-未知}（owner=$owner）" \
+      --points "温度 ${temp}℃，功耗 ${power}W，SM ${sm}MHz；转速 ${rpm0} RPM；duty CPU ${dc}/GPU ${dg}；FanBoost 位 0x751=${b751:-未知}（owner=${owner}）" \
       --cause "GPU 温度触达 t_panic=${T_PANIC}℃（安静档 29%/30% 在 ${sm}MHz 下压不住）" \
       --advice "已自动满速 + 降算力档；回落后我再发一条「降温报告」告知降了多少度"
   fi

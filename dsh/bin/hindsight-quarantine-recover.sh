@@ -44,7 +44,7 @@ gpu_util() {
 }
 
 mkdir -p "$(dirname "$LOG")"
-log "=== 启动：bank=$BANK 等待窗口 ${WAIT_UNTIL} 且 GPU ≤ ${MAX_GPU}%（目标 $GAME）"
+log "=== 启动：bank=$BANK 等待窗口 ${WAIT_UNTIL} 且 GPU ≤ ${MAX_GPU}%（目标 ${GAME}）"
 log "起始 隔离/待办 = $(stats)"
 
 # ── ① 等窗口：到点 + GPU 空闲 ────────────────────────────────────────────────
@@ -107,12 +107,12 @@ if [ "$NEWT" -gt 0 ]; then
     --points "这是阳性对照：说明 8192 输出上限对这类记忆确实不够" \
     --cause "单条记忆的 consolidation 输出需求 > HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS=8192，JSON 被硬截断" \
     --advice "下一步二选一：把 SOURCE_FACTS_MAX_TOKENS 1024→896 压需求，或在游戏本上抬 num_ctx 后再抬 8192→12288（当前 num_ctx=16384，直接抬会变 400）" \
-    --detail "日志 $LOG；脚本 hindsight-quarantine-recover.sh" >/dev/null 2>&1 || true
+    --detail "日志 ${LOG}；脚本 hindsight-quarantine-recover.sh" >/dev/null 2>&1 || true
 else
   "$NOTIFY" info "隔离记忆已重排且未再失败（${BANK}）" \
     "重排后 ${MONITOR_MIN} 分钟无新增隔离；最终 隔离/待办 = ${FINAL}" \
     --component hindsight-daemon --persona anna \
     --points "8192 输出上限对这批记忆够用" \
-    --detail "日志 $LOG；如需继续，可对 life/harness/im 逐个重排" >/dev/null 2>&1 || true
+    --detail "日志 ${LOG}；如需继续，可对 life/harness/im 逐个重排" >/dev/null 2>&1 || true
 fi
 exit 0

@@ -38,7 +38,7 @@ for _a in "$@"; do
 done
 case "$CTX" in
   launchd|manual|dsh) ;;
-  *) echo "未知上下文：$CTX（可选 launchd|manual|dsh）" >&2; exit 2 ;;
+  *) echo "未知上下文：${CTX}（可选 launchd|manual|dsh）" >&2; exit 2 ;;
 esac
 
 BIN="${DSH_PERM_BIN:-$HOME/.files/dsh/bin/lib/dsh-permission-audit}"

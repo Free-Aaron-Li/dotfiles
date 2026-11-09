@@ -13,7 +13,7 @@ DOMAIN_LOG="$TMP/domain-attempt.log"; : > "$DOMAIN_LOG"
 FUNCS="$TMP/funcs.zsh"
 PASS=0; FAIL=0
 
-cleanup() { pkill -f 'dp-offline-orphan-marker' 2>/dev/null; kill $(cat "$TMP/listener.pid" 2>/dev/null) 2>/dev/null; rm -rf "$TMP"; }
+cleanup() { pkill -f 'dp-offline-orphan-marker' 2>/dev/null; kill $(cat "$TMP/listener.pid" 2>/dev/null) $(cat "$TMP/listener2.pid" 2>/dev/null) 2>/dev/null; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 # ---- 假 launchctl：域级目标（gui/<uid> 或 gui/<uid>/）一律拒绝并记账 ----
@@ -128,7 +128,7 @@ fi
 echo "== C7 负向对照：老的危险命令必须被垫片拦住（证明这道网真的有用）=="
 : > "$DOMAIN_LOG"
 ctrl=$(PATH="$SHIM_BIN:$PATH" LAUNCHCTL_LOG="$LOG" DOMAIN_ATTEMPT_LOG="$DOMAIN_LOG" zsh -f -c 'launchctl bootout "gui/$(id -u)/"' 2>&1); rc=$?
-[[ $rc -ne 0 ]] && { echo "  ✅ 域级 bootout 被拒（rc=$rc）"; PASS=$((PASS+1)); } || { echo "  ❌ 垫片没拦住域级 bootout"; FAIL=$((FAIL+1)); }
+[[ $rc -ne 0 ]] && { echo "  ✅ 域级 bootout 被拒（rc=${rc}）"; PASS=$((PASS+1)); } || { echo "  ❌ 垫片没拦住域级 bootout"; FAIL=$((FAIL+1)); }
 chk "域级尝试被记账" "!!!" "$(cat "$DOMAIN_LOG")"
 
 echo "== C8 dp-stop 先做现场快照（证据保全；2026-09-29 先生令「必须严肃处理」）=="
@@ -143,7 +143,26 @@ else
     echo "  ❌ 未生成现场快照（$TMP/incidents）"; FAIL=$((FAIL+1))
 fi
 
+echo "== C9 dp-status 必须说真话（2026-11-02 事故：作业空转却报 ✅ PID: ?）=="
+: > "$LOG"; : > "$DOMAIN_LOG"
+python3 -c '
+import socket,sys,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(1); time.sleep(300)
+' 3098 & echo $! > "$TMP/listener2.pid"
+sleep 1
+out=$(run_case 'com.user.__offline__' 3098 'dp-status' DP_ALLOW_IN_DSH=1 FAKE_JOB_LOADED=1)
+chk "作业空转+3080 被占 ⇒ 报【非托管】" "非托管" "$out"
+chk_not "不得再出现误导的 PID: ?" "PID: ?" "$out"
+chk "提示交还托管的方法" "dsh-web-restart.sh" "$out"
+
+out=$(run_case 'com.user.__offline__' 3099 'dp-status' DP_ALLOW_IN_DSH=1 FAKE_JOB_LOADED=1)
+chk "端口空闲 ⇒ 报无进程" "当前没有进程" "$out"
+
+out=$(run_case 'com.user.__offline__' 3099 'dp-status' DP_ALLOW_IN_DSH=1 FAKE_JOB_LOADED=0)
+chk "作业未加载 ⇒ 报未托管" "未托管运行" "$out"
+
 echo
-echo "结果：$PASS 通过 / $FAIL 失败（垫片日志 $LOG）"
+echo "结果：$PASS 通过 / $FAIL 失败（垫片日志 ${LOG}）"
 [[ $FAIL -eq 0 ]] || exit 1
 echo "✅ 全部通过：dp-* 守卫有效，且从未触碰真实 launchd"
