@@ -274,6 +274,63 @@ def cmd_recompute(args):
     return 0
 
 
+def cmd_verify(args):
+    """二次复核：对 conf<阈值的可疑页用 600 dpi 重识别，取更优结果并记录分歧。
+
+    只动缓存与库内 OCR 文本，不改 PDF。600 dpi 对小字号/浅色影印更稳；
+    新结果若未显著更优（conf 提升 < 0.05）则保留原结果，避免无谓抖动。
+    """
+    global PAGE_MIN_CONF
+    PAGE_MIN_CONF = args.min_conf
+    conn = connect()
+    checked = improved = 0
+    for rel in [r[0] for r in conn.execute(
+            "SELECT path FROM ocr_docs WHERE status LIKE 'ocr%' ORDER BY path")]:
+        cache = CACHE / (hashlib.sha1(rel.encode()).hexdigest()[:16] + ".json")
+        if not cache.exists():
+            continue
+        data = json.loads(cache.read_text())
+        per = data.get("pages_data", [])
+        bad = [x for x in per if (x.get("text") or "").strip() and x["conf"] < PAGE_MIN_CONF]
+        if not bad:
+            continue
+        fp = ROOT / rel
+        tmp = Path(tempfile.mkdtemp(prefix="docidx-verify-"))
+        try:
+            for x in bad:
+                sub = tmp / ("q%d" % x["page"]); sub.mkdir()
+                render(fp, x["page"], 600, sub, x["page"], x["page"])
+                imgs = sorted(sub.glob("p-*.png"))
+                if not imgs:
+                    continue
+                checked += 1
+                r = ocr_images(imgs)[0]
+                if float(r.get("conf", 0)) > x["conf"] + 0.05:
+                    improved += 1
+                    x["text"], x["conf"] = r.get("text", ""), round(float(r.get("conf", 0)), 4)
+                    x["verified_600dpi"] = True
+                for img in imgs:
+                    img.unlink(missing_ok=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        confs = [y["conf"] for y in per if (y.get("text") or "").strip()]
+        mean = round(sum(confs) / len(confs), 4) if confs else 0.0
+        low = sum(1 for y in per if (y.get("text") or "").strip() and y["conf"] < PAGE_MIN_CONF)
+        text = "\n\n".join(y.get("text", "") for y in per).strip()
+        status = "ocr" if text else "ocr-empty"
+        if text and (low or mean < DOC_MIN_CONF):
+            status = "ocr-lowconf"
+        data.update(pages=len(per), ts=time.time(), pages_data=per, mean_conf=mean)
+        cache.write_text(json.dumps(data, ensure_ascii=False))
+        conn.execute("UPDATE ocr_docs SET mean_conf=?, low_conf=?, chars=?, status=? WHERE path=?",
+                     (mean, low, len(text), status, rel))
+        conn.execute("UPDATE docs SET text=?, status=? WHERE path=?", (text, status, rel))
+        conn.commit()
+        print("  复核 %-52s 可疑页 %d → 状态 %s" % (rel[-52:], len(bad), status), flush=True)
+    print("\n复核完成：检查可疑页 %d，600 dpi 提升 %d" % (checked, improved))
+    return 0
+
+
 def cmd_stats(args):
     conn = connect()
     tot, full = conn.execute(
@@ -300,6 +357,7 @@ def main():
     ap.add_argument("--shard", metavar="I/N", help="只跑第 I 片（1..N），便于并行")
     ap.add_argument("--min-conf", type=float, default=PAGE_MIN_CONF, help="单页低置信阈值（默认 0.40）")
     ap.add_argument("--recompute", action="store_true", help="不改动 PDF，只按缓存重算置信度与状态")
+    ap.add_argument("--verify", action="store_true", help="对可疑页用 600 dpi 二次复核")
     args = ap.parse_args()
 
     if not VISION.exists():
@@ -320,6 +378,8 @@ def main():
         return 0
     if args.recompute:
         return cmd_recompute(args)
+    if args.verify:
+        return cmd_verify(args)
     if args.pending:
         global PAGE_MIN_CONF
         PAGE_MIN_CONF = args.min_conf
