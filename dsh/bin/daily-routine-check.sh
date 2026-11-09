@@ -153,9 +153,9 @@ d=json.load(open(sys.argv[1]))
 print((date.fromisoformat(d["next_due"])-date.today()).days)' "$ROT_STATE" 2>/dev/null)
     if [[ "$_ROT_LEFT" =~ ^-?[0-9]+$ ]]; then
         if [[ "$_ROT_LEFT" -le 14 ]]; then
-            bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "密钥轮换截止临近" "还剩 ${_ROT_LEFT} 天（状态文件 $ROT_STATE）" --component daily-routine --persona kagemusha --cause "60 天轮换周期即将到期" --advice "跑 rotate-credential.py list 逐项轮换" >/dev/null 2>&1 || true
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "密钥轮换截止临近" "还剩 ${_ROT_LEFT} 天（状态文件 ${ROT_STATE}）" --component daily-routine --persona kagemusha --cause "60 天轮换周期即将到期" --advice "跑 rotate-credential.py list 逐项轮换" >/dev/null 2>&1 || true
         elif [[ "$_ROT_LEFT" -le 30 ]]; then
-            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "密钥轮换：还剩 ${_ROT_LEFT} 天" "提前安排轮换（状态文件 $ROT_STATE）" --component daily-routine --persona kagemusha --advice "在到期前完成轮换" >/dev/null 2>&1 || true
+            bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "密钥轮换：还剩 ${_ROT_LEFT} 天" "提前安排轮换（状态文件 ${ROT_STATE}）" --component daily-routine --persona kagemusha --advice "在到期前完成轮换" >/dev/null 2>&1 || true
         fi
     fi
 fi
@@ -362,7 +362,25 @@ if [[ -f "$SCAN_PY" ]]; then
         echo "- ✅ 明文密钥扫描：非合规区 0 命中" >> "$ROUTINE"
     fi
 else
-    echo "- ⏭️ 明文密钥扫描：扫描器未安装（$SCAN_PY）" >> "$ROUTINE"
+    echo "- ⏭️ 明文密钥扫描：扫描器未安装（${SCAN_PY}）" >> "$ROUTINE"
+fi
+
+# 7b. 脚本体检：变量紧跟全角字符（2026-11-03 立 —— dsh-web-restart.sh 因此当场崩过）
+LINT_PY="$HOME/.files/dsh/bin/lib/lint-fullwidth-var.py"
+if [[ -f "$LINT_PY" ]]; then
+    LINT_OUT=$(python3 "$LINT_PY" 2>&1) || LINT_RC=$?
+    LINT_RC="${LINT_RC:-0}"
+    LINT_N=$(printf '%s\n' "$LINT_OUT" | sed -n 's/^合计：.*中 \([0-9]*\) 处$/\1/p' | tail -1)
+    LINT_N="${LINT_N:-0}"
+    if [[ "$LINT_RC" != "0" ]]; then
+        echo "- ❌ **脚本体检：${LINT_N} 处「变量紧跟全角字符」**（中文标点紧邻变量会被并进变量名，set -u 下当场退出）→ 跑 \`python3 ${LINT_PY} --fix\`" >> "$ROUTINE"
+        printf '%s\n' "$LINT_OUT" | head -6 | sed 's/^/    - /' >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "脚本体检：${LINT_N} 处全角邻近变量" "写日志/播报句里的变量紧跟中文标点，set -u 下会 unbound variable；详见 ~/.dsh/daily-routine.md" --component daily-routine --persona kagemusha --cause "UTF-8 locale 下全角首字节被并进变量名（launchd 常是 C locale ⇒ 长期潜伏）" --advice "跑 python3 ${LINT_PY} --fix（自动备份），复跑应 0 处" >/dev/null 2>&1 || true
+    else
+        echo "- ✅ 脚本体检：0 处全角邻近变量" >> "$ROUTINE"
+    fi
+else
+    echo "- ⏭️ 脚本体检：lint 未安装（${LINT_PY}）" >> "$ROUTINE"
 fi
 
 # 8. 🚫 Google Antigravity 复活哨兵（2026-09-30 加：先生明令禁用；agy 曾被重装 ⇒ 读图时弹 Google 授权页）
@@ -378,7 +396,7 @@ fi
 AGY_DIR="$HOME/.gemini/antigravity-cli"
 if [[ -z "$AGY_ALERT" && -d "$AGY_DIR" ]]; then
     AGY_RUNS=$(find "$AGY_DIR" -type f -newer "$AGY_BIN" 2>/dev/null | wc -l | tr -d ' ')
-    [[ "${AGY_RUNS:-0}" -gt 0 ]] && AGY_ALERT="隔离后 agy 又有运行痕迹（${AGY_RUNS} 个文件，见 $AGY_DIR）"
+    [[ "${AGY_RUNS:-0}" -gt 0 ]] && AGY_ALERT="隔离后 agy 又有运行痕迹（${AGY_RUNS} 个文件，见 ${AGY_DIR}）"
 fi
 if [[ -z "$AGY_ALERT" ]] && grep -qE '"antigravity-cli"[[:space:]]*:[[:space:]]*\{[^}]*"enabled"[[:space:]]*:[[:space:]]*true' "$HOME/.modsearch/config.json" 2>/dev/null; then
     AGY_ALERT="modsearch 里 antigravity-cli 又被打开（应为 enabled:false）"
@@ -390,10 +408,23 @@ if [[ -n "$AGY_ALERT" ]]; then
     _AGYLAST=""; [[ -f "$_AGYSTAMP" ]] && _AGYLAST=$(cat "$_AGYSTAMP")
     if [[ "$_AGYLAST" != "$TODAY $_AGYKEY" ]]; then
         printf '%s' "$TODAY $_AGYKEY" > "$_AGYSTAMP"
-        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "Antigravity 禁用被破坏" "$AGY_ALERT" --component daily-routine --persona kagemusha --points "先生 2026-09-30 明令禁止 Google Antigravity" --cause "agy 真身被重装/替代，或 modsearch 引擎被重新启用" --advice "把真身挪回 ~/.local/bin/agy.disabled-YYYYMMDD 并恢复拒绝桩；读图走 modlens provider=openai" >/dev/null 2>&1 || true
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" alert "Antigravity 禁用被破坏" "$AGY_ALERT" --component daily-routine --persona kagemusha --points "先生 2026-09-30 明令禁止 Google Antigravity" --cause "agy 真身被重装/替代，或 modsearch 引擎被重新启用" --advice "把真身挪回 ~/.local/bin/agy.disabled-YYYYMMDD 并恢复拒绝桩；读图走原生 read_image（modlens 插件 2026-09-30 已卸载）" >/dev/null 2>&1 || true
     fi
 else
     echo "- ✅ Antigravity 禁用状态正常（拒绝桩在位、隔离后 0 运行痕迹、modsearch 仍关闭）" >> "$ROUTINE"
+fi
+
+# 6b. 文档越界守卫（AGENTS §7，2026-11-09）
+DG="$HOME/.files/dsh/bin/lib/docs-guard.sh"
+if [[ -x "$DG" ]]; then
+    DG_OUT=$(bash "$DG" --quiet 2>/dev/null); DG_RC=$?
+    if [[ "$DG_RC" -eq 0 ]]; then
+        echo "- ✅ 文档位置合规：$DG_OUT" >> "$ROUTINE"
+    else
+        echo "- ❌ 文档越界（应为 0）：$DG_OUT —— 清单：bash \"$DG\"" >> "$ROUTINE"
+    fi
+else
+    echo "- ⚠️ 文档守卫脚本缺失：$DG" >> "$ROUTINE"
 fi
 
 # 输出供 agent 读取
