@@ -33,6 +33,7 @@ REPOS=(
   "$HOME/source/cpp/modern_cpp"
 )
 SENSITIVE_RE='(^|/)(\.credentials[^/]*|id_(rsa|ed25519|ecdsa)[^/]*|[^/]*\.(pem|key|p12|pfx|jks))$'
+JUNK_RE='(^|/)(node_modules|\.cache|__pycache__|\.work|\.pycache-tmp|\.tmpnpmcache|\.dshfix|\.dsh-ops|\.scratch-[^/]*|\.tmp[^/]*|tmp|logs|\.git)/|\.DS_Store$|\.[op]yc?$|/tmp/'
 MAX_MB=50
 
 commits=0; skips=0; failed=0
@@ -44,10 +45,12 @@ for repo in "${REPOS[@]}"; do
   if [[ -d .git/rebase-merge || -d .git/rebase-apply || -f .git/MERGE_HEAD ]]; then
     say "⏭ $name 处于 merge/rebase，跳过"; skips=$((skips+1)); continue
   fi
-  changed=()
+  changed=(); junk=()
   while IFS= read -r line; do
-    [[ -n "$line" ]] && changed+=("$line")
-  done < <(git status --porcelain | sed -E 's/^...//' | sed -E 's/^"(.*)"$/\1/')
+    [[ -z "$line" ]] && continue
+    changed+=("$line")
+    [[ "$line" =~ $JUNK_RE ]] && junk+=("$line")
+  done < <(git status --porcelain -uall | sed -E 's/^...//' | sed -E 's/^"(.*)"$/\1/')
   [[ ${#changed[@]} -eq 0 ]] && { [[ $QUIET -eq 0 ]] && say "✓ $name 干净"; continue; }
   # 敏感文件 / 超大文件
   bad=""; big=""
@@ -65,9 +68,12 @@ for repo in "${REPOS[@]}"; do
     say "✗ $name 含超大文件，整仓跳过：$big"; skips=$((skips+1)); continue
   fi
   if [[ $APPLY -eq 0 ]]; then
-    say "• $name 将提交 ${#changed[@]} 个文件"; continue
+    say "• $name 将提交 ${#changed[@]} 个文件（排除垃圾 ${#junk[@]}）"; continue
   fi
   git add -A || { say "✗ $name add 失败"; failed=$((failed+1)); continue; }
+  if [[ ${#junk[@]} -gt 0 ]]; then
+    git reset -q -- "${junk[@]}" 2>/dev/null || true
+  fi
   # 再次确认暂存区无敏感文件
   if git diff --cached --name-only | grep -qE "$SENSITIVE_RE"; then
     git reset -q; say "✗ $name 暂存区出现敏感文件，已撤销"; skips=$((skips+1)); continue
