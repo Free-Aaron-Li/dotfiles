@@ -1,3 +1,1 @@
-1. 浏览器
-    1. 保存插件
-    2. 保存油猴脚本
+/Users/lijc/env/docs/general/machine/os-backup.md
