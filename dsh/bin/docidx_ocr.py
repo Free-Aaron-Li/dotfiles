@@ -72,7 +72,9 @@ def page_count(p):
 def render(p, pages, dpi, outdir, first=1, last=None):
     last = last or pages
     tmpl = str(outdir / "p")
-    subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", "-png",
+    # -scale-to 5000：A0/A1 图纸在 400 dpi 下会渲染成上万像素，Vision 会卡死/吃满内存；
+    # 限长边 5000 px 既保住小字，又把单页上界钉死。
+    subprocess.run(["pdftoppm", "-r", str(dpi), "-gray", "-png", "-scale-to", "5000",
                     "-f", str(first), "-l", str(last), str(p), tmpl],
                    capture_output=True, timeout=1800)
 
@@ -82,8 +84,11 @@ def ocr_images(paths, langs="zh-Hans,en-US"):
     out = []
     for i in range(0, len(paths), 8):
         chunk = [str(x) for x in paths[i:i + 8]]
-        r = subprocess.run([str(VISION), "--langs", langs] + chunk,
-                           capture_output=True, text=True, timeout=3600)
+        try:
+            r = subprocess.run([str(VISION), "--langs", langs] + chunk,
+                               capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("vision-ocr timeout")
         for line in r.stdout.splitlines():
             line = line.strip()
             if not line:
@@ -115,6 +120,24 @@ def ocr_one(conn, rel, dpi, force=False, langs="zh-Hans,en-US", verbose=True):
     row = conn.execute("SELECT size,mtime FROM ocr_docs WHERE path=?", (rel,)).fetchone()
     if not force and row and row[0] == st.st_size and abs(row[1] - st.st_mtime) < 1:
         return None
+    try:
+        with open(fp, "rb") as fh:
+            fh.read(4)
+    except OSError:
+        # dataless（iCloud 占位）先拉回本地
+        subprocess.run(["brctl", "download", str(fp)], capture_output=True, timeout=180)
+        time.sleep(1)
+        try:
+            with open(fp, "rb") as fh:
+                fh.read(4)
+        except OSError:
+            conn.execute("INSERT OR REPLACE INTO ocr_docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (rel, st.st_size, st.st_mtime, 0, dpi, "vision", 0, 0, 0,
+                          "dataless", time.time(), "无法本地读取"))
+            conn.commit()
+            print("  %-58s dataless（未能拉回）" % rel[-58:], flush=True)
+            return ("dataless", 0, 0.0, 0)
+
     pages = page_count(fp)
     if pages <= 0:
         conn.execute("INSERT OR REPLACE INTO ocr_docs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -174,7 +197,8 @@ def pending_rows(conn, limit=None):
              OR coalesce(length(text),0) < 20)
            ORDER BY path"""
     rows = [r[0] for r in conn.execute(q)]
-    done = {r[0] for r in conn.execute("SELECT path FROM ocr_docs WHERE status IN ('ocr','ocr-lowconf','ocr-empty')")}
+    done = {r[0] for r in conn.execute(
+        "SELECT path FROM ocr_docs WHERE status IN ('ocr','ocr-lowconf','ocr-empty','no-pages','dataless')")}
     rows = [r for r in rows if r not in done]
     return rows[:limit] if limit else rows
 
@@ -345,6 +369,7 @@ def cmd_stats(args):
 
 
 def main():
+    global PAGE_MIN_CONF
     ap = argparse.ArgumentParser(description="Documents PDF 精确 OCR（Apple Vision）")
     ap.add_argument("--pending", action="store_true", help="补所有缺全文的 PDF")
     ap.add_argument("--limit", type=int)
@@ -381,7 +406,6 @@ def main():
     if args.verify:
         return cmd_verify(args)
     if args.pending:
-        global PAGE_MIN_CONF
         PAGE_MIN_CONF = args.min_conf
         return cmd_pending(args)
     ap.print_help()

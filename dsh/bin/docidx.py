@@ -134,8 +134,37 @@ def _from_doc(p):
     return _clean(r.stdout.decode("utf-8", "ignore"))
 
 
+def _materialize(p, timeout=180):
+    """iCloud dataless 占位：brctl download 拉回，并轮询到本地可读。"""
+    subprocess.run(["brctl", "download", str(p)], capture_output=True, timeout=60)
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        r = subprocess.run(["ls", "-lO", str(p)], capture_output=True, text=True)
+        if "dataless" not in r.stdout:
+            return True
+        time.sleep(1)
+    return False
+
+
 def extract(p):
     ext = p.suffix.lower()
+    try:
+        return _extract_once(p, ext)
+    except (zipfile.BadZipFile, OSError) as e:
+        if ext in OFFICE_ZIP_EXT:
+            _materialize(p)          # 可能是 iCloud 占位，拉回后重试一次
+            try:
+                return _extract_once(p, ext)
+            except Exception as e2:  # noqa: BLE001
+                return "", "error:" + type(e2).__name__
+        return "", "error:" + type(e).__name__
+    except subprocess.TimeoutExpired:
+        return "", "timeout"
+    except Exception as e:  # noqa: BLE001
+        return "", "error:" + type(e).__name__
+
+
+def _extract_once(p, ext):
     try:
         if ext in TEXT_EXT:
             return _clean(p.read_text(encoding="utf-8", errors="ignore")), "ok"
@@ -150,9 +179,9 @@ def extract(p):
             return t, ("ok" if t else "empty")
         return "", "name-only"
     except subprocess.TimeoutExpired:
-        return "", "timeout"
-    except Exception as e:  # noqa: BLE001
-        return "", "error:" + type(e).__name__
+        raise
+    except Exception:
+        raise
 
 
 # ---------------------------------------------------------------- 存储
