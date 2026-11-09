@@ -74,6 +74,9 @@ for repo in "${REPOS[@]}"; do
   if [[ ${#junk[@]} -gt 0 ]]; then
     git reset -q -- "${junk[@]}" 2>/dev/null || true
   fi
+  if [[ -z "$(git diff --cached --name-only)" ]]; then
+    say "⏭ $name 仅有垃圾/忽略项改动，跳过"; skips=$((skips+1)); git reset -q; continue
+  fi
   # 再次确认暂存区无敏感文件
   if git diff --cached --name-only | grep -qE "$SENSITIVE_RE"; then
     git reset -q; say "✗ $name 暂存区出现敏感文件，已撤销"; skips=$((skips+1)); continue
