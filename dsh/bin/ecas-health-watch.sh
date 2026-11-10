@@ -42,9 +42,9 @@ CLOUD_HOST="${ECASW_CLOUD_HOST:-ecas}"
 CLOUD_PATH="${ECASW_CLOUD_PATH:-/root/ecas/logs/mqtt-watch.jsonl}"
 
 SSH_TIMEOUT="${ECASW_SSH_TIMEOUT:-8}"
-FAIL_CONFIRM="${ECASW_FAIL_CONFIRM:-3}"
-DOWN_ALERT_SECS="${ECASW_DOWN_ALERT_SECS:-1800}"
-URGENT_CHECKS="${ECASW_URGENT_CHECKS:-db,fresh,collector,api}"
+FAIL_CONFIRM="${ECASW_FAIL_CONFIRM:-2}"
+DOWN_ALERT_SECS="${ECASW_DOWN_ALERT_SECS:-1200}"
+URGENT_CHECKS="${ECASW_URGENT_CHECKS:-db,fresh,conc,flow,collector,api,broker,rtu}"
 
 mkdir -p "$LOGDIR" "$(dirname "$STATE")" 2>/dev/null
 
@@ -71,11 +71,24 @@ run_one(){ # name label host path fixture schema
   fi
   printf '%s\n' "$content" > "$tmp"
   local fok=1; [ "$rc" -eq 0 ] || fok=0
-  [ "$fok" = "0" ] && log "源 $name 取流失败 rc=${rc}（${label}）"
+  local DNOTE=""
+  if [ "$fok" = "0" ]; then
+    log "源 $name 取流失败 rc=${rc}（${label}）"
+    if [ "$name" = "ubuntu" ]; then
+      # 旁证（2026-11-10）：Mac→云端若可达，说明不是本机断网，而是本地服务器/叠加网本地端
+      if ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+             -o ConnectTimeout=6 "$CLOUD_HOST" 'echo ok' >/dev/null 2>&1; then
+        DNOTE="旁证：Mac→腾讯云可达，问题在本地服务器或叠加网本地端"
+      else
+        DNOTE="旁证：Mac→腾讯云也不可达，优先查本机网络/叠加网"
+      fi
+      log "$DNOTE"
+    fi
+  fi
   "$PY" "$CORE" --source "$name" --label "$label" --schema "$schema" --file "$tmp" \
       --state "$STATE" --now "$NOW" --fetch-ok "$fok" \
       --fail-confirm "$FAIL_CONFIRM" --down-alert-secs "$DOWN_ALERT_SECS" \
-      --urgent-checks "$URGENT_CHECKS" >> "$ACT" 2>>"$LOG"
+      --urgent-checks "$URGENT_CHECKS" --down-note "$DNOTE" >> "$ACT" 2>>"$LOG"
   rm -f "$tmp"
 }
 

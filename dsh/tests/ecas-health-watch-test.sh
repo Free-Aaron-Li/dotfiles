@@ -114,13 +114,13 @@ printf '%s\n' '{"ts":"2026-09-29T15:20:00+08:00","check":"db","status":"crit",' 
 run_tick $((T+2700))
 has "坏行被点名" "❓ ECAS 事件流有无法解析的行"
 
-echo "== I. 源不可达：第 3 拍 warn，持续 30 分钟升 alert，恢复回执 =="
+echo "== I. 源不可达：第 2 拍 warn（2026-11-10 起快报），持续 20 分钟升 alert，恢复回执 =="
 run_tick $((T+3000)) "$TMP/nope.jsonl"
 hasnt "第 1 拍不报（低于确认阈值）" "数据源取不到"
 run_tick $((T+3300)) "$TMP/nope.jsonl"
-hasnt "第 2 拍不报" "数据源取不到"
+has "第 2 拍 warn（FAIL_CONFIRM=2）" "📡 ECAS 数据源取不到（ubuntu-super）"
 run_tick $((T+3600)) "$TMP/nope.jsonl"
-has "第 3 拍 warn" "📡 ECAS 数据源取不到（ubuntu-super）"
+chk "第 3 拍不重复 warn（累计 1 条）" "$(grep -c '📡 ECAS 数据源取不到' "$NOTIFYLOG")" "1"
 run_tick $((T+7200)) "$TMP/nope.jsonl"
 has "持续 30 分钟升 alert" "📡 ECAS 数据源持续不可达（ubuntu-super）"
 run_tick $((T+7500))
