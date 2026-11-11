@@ -29,7 +29,9 @@ echo "$(date '+%F %T') mode=$mode hb_age=$hb prev=$prev" >> "$LOG"
 notify() { [ -x "$NOTIFY" ] && "$NOTIFY" "$@" >> "$LOG" 2>&1 || true; }
 
 if [ "$mode" = "capture" ] && [ "$prev" != "capture" ]; then
-  notify alert "ECAS 本地离线，云端已接管" \
+  # critical 而非 alert：notify.sh 的夜间 23:00-07:00 只放行 critical，
+  # 2026-11-11 01:07 的接管提示就是被夜间静音吞掉的（数据断流 8h 没人知道）。
+  notify critical "ECAS 本地离线，云端已接管" \
     "云侧选路已切 capture：DTU 数据现在落云端 spool，等本地恢复后自动回灌。" \
     --component ecas --persona anna \
     --points "本地心跳：${hb}s 前（阈值 ${HB_STALE}s）；切自动细节：${last}" \

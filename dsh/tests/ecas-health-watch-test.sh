@@ -70,7 +70,7 @@ cat >> "$UB" <<'EOF'
 EOF
 run_tick $((T+1200))
 chk "新增 1 条" "$(count)" "4"
-has "恢复是 alert" "alert ✅ ECAS 看门狗已恢复：fresh"
+has "恢复只入事件流（info）" "info ✅ ECAS 看门狗已恢复：fresh"
 has "恢复归 Anna" "anna"
 
 echo "== E. warn 级问题 → alert 但静音（只弹不响） =="
@@ -78,7 +78,7 @@ cat >> "$UB" <<'EOF'
 {"ts":"2026-09-29T15:10:00+08:00","check":"disk","status":"warn","event":"problem","detail":"/data 86%；"}
 EOF
 run_tick $((T+1500))
-has "disk warn 用 alert" "alert ⚠️ ECAS 看门狗：disk 警告"
+has "warn 级只入事件流（warn）" "warn ⚠️ ECAS 看门狗：disk 警告"
 has "带 --no-sound" "--no-sound"
 has "带磁盘处置建议" "清理旧备份或扩容"
 
