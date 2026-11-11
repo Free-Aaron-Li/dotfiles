@@ -64,8 +64,11 @@ const SESSION_COOKIE = 'dm_session';
 const DEVICE_COOKIE = 'dm_dev';                     // 设备标识（2026-11-04 先生：账户限定设备数、单点在线）
 const SESSION_TTL = 7 * 24 * 3600;                  // 秒
 const DEVICE_COOKIE_TTL = 400 * 24 * 3600;          // 秒：只要不清理浏览器数据，这台设备就一直算同一台
-const DEVICE_LIMIT = 5;                             // 普通账户最多绑 5 台设备（先生 2026-11-04）
-const ADMIN_DEVICE_LIMIT = 1;                       // admin 只允许 1 台：首次在本机 Mac 登录即完成绑定
+/* 设备数量上限（2026-11-11 先生令：**取消全部账户的登录设备数量限制**）
+   0 = 不限：仍登记设备（「登录设备」页可见/可踢），但不再因台数拒绝登录。
+   保留常量是为了以后能按需恢复限制（设回正数即生效，代码不用改）。 */
+const DEVICE_LIMIT = 0;
+const ADMIN_DEVICE_LIMIT = 0;
 const PLACEHOLDER = 'account-session';              // 前端 /^[\x20-\x7e]*$/ 判据下算“有效令牌”
 const PBKDF2_ITER = 100000;                         // 记录进 KV(iter)，将来可升级而不破坏旧记录
 const LOGIN_MAX_FAIL = 10;
@@ -729,7 +732,7 @@ export default {
       let dev = devices.find((d) => d && d.id === devId) || null;
       const nowIso = new Date().toISOString();
       if (!dev) {
-        if (devices.length >= limit) {
+        if (limit > 0 && devices.length >= limit) {
           audit('login.device_limit', { user: acc.username, role: acc.role, bound: devices.length, limit, ip });
           const who = acc.role === 'admin'
             ? `管理员账户只能绑定 ${limit} 台设备，名额已被另一台设备占用`
