@@ -1,0 +1,28 @@
+#!/bin/bash
+# 停用 Obsidian MCP：从 profile patch 移除开关块，热重载后 20 工具即刻消失。
+set -uo pipefail
+PATCH="$HOME/.dsh/profiles/web/cordis.patch.yml"
+NOTIFY="$HOME/.files/dsh/bin/lib/notify.sh"
+[ -f "$PATCH" ] || { echo "patch 不存在: $PATCH" >&2; exit 1; }
+if ! grep -q "id: mcp-obsidian" "$PATCH"; then echo "Obsidian MCP 已是关闭状态（${PATCH}）"; exit 0; fi
+cp "$PATCH" "$PATCH.bak-obsidian-$(date +%Y%m%d-%H%M%S)"
+python3 - "$PATCH" <<'PY'
+import sys
+patch = sys.argv[1]
+lines = open(patch).read().split("\n")
+out, inside = [], False
+for line in lines:
+    if line.strip() == "# >>> obsidian-mcp BEGIN":
+        inside = True; out.append(line); continue
+    if line.strip() == "# <<< obsidian-mcp END":
+        inside = False; out.append(line); continue
+    if inside and "# >>> obsidian-mcp BEGIN" not in line:
+        continue
+    if not inside:
+        out.append(line)
+open(patch, "w").write("\n".join(out))
+PY
+sleep 3
+if grep -q "id: mcp-obsidian" "$PATCH"; then echo "移除失败" >&2; exit 1; fi
+echo "已关闭：mcp-obsidian 块已移除，20 工具随热重载卸载"
+[ -x "$NOTIFY" ] && "$NOTIFY" info "Obsidian MCP 已关闭" "20 工具已卸载（热重载，无需重启）" --component obsidian-mcp --persona anna --no-sound >/dev/null 2>&1

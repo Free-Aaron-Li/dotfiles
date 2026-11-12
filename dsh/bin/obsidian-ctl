@@ -1,0 +1,276 @@
+#!/bin/bash
+# obsidian-ctl —— 经 Obsidian「Local REST API with MCP」插件读写/搜索/操作 vault。
+# 给 DSH（agent 的 bash 工具）当 Obsidian 控制面用；配套全局技能 obsidian-vault。
+# 安全：API key 只从钥匙串或插件 data.json 现取，经 curl --config 传递，不进 argv/日志。
+set -uo pipefail
+
+VAULT="${OBSIDIAN_VAULT:-$HOME/doc/obsidian}"
+BASE="${OBSIDIAN_API_URL:-https://127.0.0.1:27124}"
+DATA="$VAULT/.obsidian/plugins/obsidian-local-rest-api/data.json"
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/obsidian-ctl.XXXXXX")" || exit 1
+trap 'rm -rf "$TMP"' EXIT
+CFG="$TMP/curl.cfg"
+BODY=""
+
+die() { printf 'obsidian-ctl: %s\n' "$*" >&2; exit 1; }
+
+enc() { /usr/bin/python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe="/"))' "$1"; }
+encq() { /usr/bin/python3 -c 'import sys,urllib.parse;print(urllib.parse.quote_plus(sys.argv[1]))' "$1"; }
+encabs() { /usr/bin/python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
+
+key() {
+  if [ -n "${OBSIDIAN_API_KEY:-}" ]; then printf '%s' "$OBSIDIAN_API_KEY"; return 0; fi
+  local k=""
+  k="$(security find-generic-password -s obsidian-local-rest-api -w 2>/dev/null)" || k=""
+  if [ -z "$k" ] && [ -f "$DATA" ]; then
+    k="$(/usr/bin/python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("apiKey",""))' "$DATA" 2>/dev/null)"
+  fi
+  [ -n "$k" ] || die "拿不到 API key：插件未启用，或钥匙串条目 obsidian-local-rest-api 不存在"
+  printf '%s' "$k"
+}
+
+initcfg() {
+  [ -f "$CFG" ] && return 0
+  local k; k="$(key)"
+  printf 'insecure\nsilent\nshow-error\nheader = "Authorization: Bearer %s"\n' "$k" > "$CFG"
+  chmod 600 "$CFG"
+}
+
+body_stdin() { BODY="$TMP/req.body"; cat > "$BODY"; }
+
+call() {
+  local method="$1" path="$2"; shift 2
+  initcfg
+  local extra=() code
+  [ -n "$BODY" ] && extra=(--data-binary "@$BODY")
+  code="$(curl --config "$CFG" -X "$method" ${extra[@]+"${extra[@]}"} -o "$TMP/resp" -w '%{http_code}' "$@" "$BASE$path")" \
+    || die "请求失败 $BASE$path（Obsidian 是否在运行、插件是否启用？）"
+  if [ "$code" -ge 400 ]; then
+    printf 'HTTP %s %s\n' "$code" "$path" >&2
+    cat "$TMP/resp" >&2; printf '\n' >&2
+    return 1
+  fi
+  [ -s "$TMP/resp" ] && cat "$TMP/resp"
+  return 0
+}
+
+usage() {
+  cat <<'EOF'
+obsidian-ctl —— Obsidian 控制面（Local REST API 5.x）
+
+读
+  status                    插件/端口/vault 状态
+  ls [dir]                  列目录（默认 vault 根）
+  read <path> [--meta|--html]   取笔记正文；--meta 元数据 JSON；--html 渲染后 HTML
+  active                    当前活动笔记正文
+  tags                      vault 标签与计数
+  search <query> [--context N] [--max N] [--matches N]   全文搜索
+  grep <jsonlogic-json>     结构化搜索（JsonLogic 过滤 body）
+  daily [--path]            今日日记：默认打印，--path 只打印路径
+
+写
+  write <path> [--if-match V]     用 stdin 覆盖/新建（PUT）
+  append <path>                   用 stdin 追加（POST，文件不存在则新建）
+  patch <path> --heading "A/B" --op append|prepend|replace|delete [--scope content|marker|markerAndContent] [--create] [--if-match V]
+  patch <path> --frontmatter <key> --value '<json>' --op replace|delete [--create]
+  patch <path> --json '<instruction-json>'        直接下发 markdown-patch 2.0 指令
+  delete <path>                   删除笔记
+
+UI / 命令
+  open <path>               在 Obsidian 里打开该笔记（走 obsidian:// URI）
+  cmds [pattern]            列 Obsidian 命令（可按子串过滤）
+  run <commandId>           执行命令，例：run app:toggle-preview
+  mcp                       打印内置 MCP 服务端地址与用法
+
+环境变量
+  OBSIDIAN_VAULT      vault 路径（默认 ~/doc/obsidian）
+  OBSIDIAN_API_URL    默认 https://127.0.0.1:27124
+  OBSIDIAN_API_KEY    优先级最高（否则读钥匙串 / 插件 data.json）
+EOF
+}
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  help|-h|--help) usage; exit 0 ;;
+
+  status)
+    call GET / | /usr/bin/python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print("服务:", d.get("service"), "| 插件:", d.get("manifest",{}).get("version"), "| Obsidian:", d.get("versions",{}).get("obsidian"))
+print("认证:", d.get("authenticated"))
+st=d.get("state") or {}
+if st: print("索引:", json.dumps(st, ensure_ascii=False)[:300])
+for s in (d.get("securePorts") or [])[:3]: print("端口:", s)
+' ;;
+
+  ls)
+    dir="${1:-}"; [ -n "$dir" ] && dir="$(enc "${dir%/}")/"
+    call GET "/vault/${dir}" -H 'Accept: application/json' \
+      | /usr/bin/python3 -c 'import json,sys;d=json.load(sys.stdin);[print(f) for f in d.get("files",[])]'
+    ;;
+
+  read)
+    p="${1:?read 需要路径}"; shift
+    hdr=(); 
+    case "${1:-}" in
+      --meta) hdr=(-H 'Accept: application/vnd.olrapi.note+json') ;;
+      --html) hdr=(-H 'Accept: text/html') ;;
+    esac
+    call GET "/vault/$(enc "$p")" ${hdr[@]+"${hdr[@]}"}
+    ;;
+
+  active)
+    call GET /active/ ;;
+
+  tags)
+    call GET /tags/ ;;
+
+  search)
+    q="${1:?search 需要查询词}"; shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --context) ctx="$2"; shift 2 ;;
+        --max) maxv="$2"; shift 2 ;;
+        --matches) mtv="$2"; shift 2 ;;
+        *) die "search 未知参数 $1" ;;
+      esac
+    done
+    url="/search/simple/?query=$(encq "$q")"
+    [ -n "${ctx:-}" ] && url="$url&contextLength=$ctx"
+    [ -n "${maxv:-}" ] && url="$url&maxResults=$maxv"
+    [ -n "${mtv:-}" ] && url="$url&maxMatchesPerFile=$mtv"
+    call POST "$url" | /usr/bin/python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+for f in d:
+    print("##", f["filename"], "(score %s, matches %s)" % (f.get("score"), f.get("totalMatches")))
+    for m in (f.get("matches") or [])[:5]:
+        print("   ...", " ".join(m.get("context","").split())[:220])
+'
+    ;;
+
+  grep)
+    body_stdin
+    call POST /search/ -H 'Content-Type: application/json'
+    ;;
+
+  daily)
+    p="$(/usr/bin/python3 - "$VAULT" <<'PY'
+import json,sys,os,datetime
+v=sys.argv[1]
+cfg={}
+p=os.path.join(v,".obsidian","daily-notes.json")
+if os.path.exists(p): cfg=json.load(open(p))
+folder=cfg.get("folder") or ""
+fmt=cfg.get("format") or "YYYY-MM-DD"
+now=datetime.date.today()
+name=fmt.replace("YYYY",now.strftime("%Y")).replace("MM",now.strftime("%m")).replace("DD",now.strftime("%d"))
+print(os.path.join(folder,name)+".md")
+PY
+)"
+    if [ "${1:-}" = "--path" ]; then printf '%s\n' "$p"; else call GET "/vault/$(enc "$p")"; fi
+    ;;
+
+  write)
+    p="${1:?write 需要路径}"; shift
+    ifm=(); [ "${1:-}" = "--if-match" ] && { ifm=(-H "If-Match: $2"); shift 2; }
+    body_stdin
+    call PUT "/vault/$(enc "$p")" -H 'Content-Type: text/markdown' ${ifm[@]+"${ifm[@]}"} >/dev/null && echo "已写入 $p"
+    ;;
+
+  append)
+    p="${1:?append 需要路径}"
+    body_stdin
+    call POST "/vault/$(enc "$p")" -H 'Content-Type: text/markdown' >/dev/null && echo "已追加 $p"
+    ;;
+
+  patch)
+    p="${1:?patch 需要路径}"; shift
+    if [ "${1:-}" = "--json" ]; then
+      if [ -n "${2:-}" ]; then
+        BODY="$TMP/instr.json"; printf '%s' "$2" > "$BODY"
+      else
+        body_stdin
+      fi
+      call PATCH "/vault/$(enc "$p")" -H 'Content-Type: application/vnd.olrapi.patch-instruction+json' >/dev/null && echo "已 patch $p"
+      exit $?
+    fi
+    heading=""; fmkey=""; value=""; op=""; scope="content"; create="false"; ifm=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --heading) heading="$2"; shift 2 ;;
+        --frontmatter) fmkey="$2"; shift 2 ;;
+        --value) value="$2"; shift 2 ;;
+        --op) op="$2"; shift 2 ;;
+        --scope) scope="$2"; shift 2 ;;
+        --create) create="true"; shift ;;
+        --if-match) ifm="$2"; shift 2 ;;
+        *) die "patch 未知参数 $1" ;;
+      esac
+    done
+    [ -n "$op" ] || die "patch 需要 --op"
+    content=""
+    if [ -z "$fmkey" ]; then content="$(cat)"; fi
+    if [ -z "$fmkey" ] && [ -z "$content" ] && [ "$op" != "delete" ]; then
+      die "patch --heading 的 $op 操作需要正文内容，用 stdin 传入（例：printf '...' | obsidian-ctl patch <path> --heading A/B --op append）"
+    fi
+    if [ -z "$heading" ] && [ -z "$fmkey" ]; then die "patch 需要 --heading、--frontmatter 或 --json"; fi
+    /usr/bin/python3 - "$heading" "$fmkey" "$value" "$op" "$scope" "$create" "$ifm" "$content" > "$TMP/instr.json" <<'PY'
+import json,sys
+heading,fmkey,value,op,scope,create,ifm,content=sys.argv[1:9]
+d={"operation":op,"scope":scope}
+if heading:
+    d["targetType"]="heading"; d["target"]=[s for s in heading.split("/") if s!=""]
+    if content!="": d["content"]=content
+elif fmkey:
+    d["targetType"]="frontmatter"; d["target"]=fmkey
+    if value!="": d["value"]=json.loads(value)
+if create=="true": d["createTargetIfMissing"]=True
+if ifm: d["ifMatch"]=ifm
+print(json.dumps(d, ensure_ascii=False))
+PY
+    BODY="$TMP/instr.json"
+    call PATCH "/vault/$(enc "$p")" -H 'Content-Type: application/vnd.olrapi.patch-instruction+json' >/dev/null && echo "已 patch $p"
+    ;;
+
+  delete)
+    p="${1:?delete 需要路径}"
+    call DELETE "/vault/$(enc "$p")" >/dev/null && echo "已删除 $p"
+    ;;
+
+  open)
+    p="${1:?open 需要路径}"
+    abs="$VAULT/$p"
+    [ -e "$abs" ] || die "文件不存在：$abs"
+    open "obsidian://open?path=$(encabs "$abs")"
+    ;;
+
+  cmds)
+    pat="${1:-}"
+    call GET /commands/ | /usr/bin/python3 -c '
+import json,sys
+pat=sys.argv[1] if len(sys.argv)>1 else ""
+for c in json.load(sys.stdin).get("commands",[]):
+    if not pat or pat.lower() in (c.get("id","")+" "+c.get("name","")).lower():
+        print("%-40s %s" % (c["id"], c.get("name","")))
+' "$pat"
+    ;;
+
+  run)
+    id="${1:?run 需要 commandId}"
+    call POST "/commands/$(enc "$id")/" >/dev/null && echo "已执行 $id"
+    ;;
+
+  mcp)
+    echo "插件 MCP 端点：$BASE/mcp/  （Streamable HTTP，需 Authorization: Bearer <apiKey>）"
+    echo "本地代理：http://127.0.0.1:27125/mcp/  （launchd com.user.obsidian-mcp-proxy，自动注入密钥）"
+    echo "开关：obsidian-mcp-on / obsidian-mcp-off / obsidian-mcp-status（改 profile patch，热重载）"
+    echo "挂载后工具名：mcp__obsidian__vault_list / vault_read / vault_write / vault_patch / ...（共 20 个）"
+    ;;
+
+  *)
+    usage; exit 2 ;;
+esac

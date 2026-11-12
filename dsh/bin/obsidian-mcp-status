@@ -1,0 +1,14 @@
+#!/bin/bash
+# 查看 Obsidian MCP 开关状态、代理与模板完整性。
+set -uo pipefail
+PATCH="$HOME/.dsh/profiles/web/cordis.patch.yml"
+BLOCK="$HOME/.files/dsh/etc/obsidian-mcp.block.yml"
+if grep -q "id: mcp-obsidian" "$PATCH" 2>/dev/null; then
+  echo "状态: 启用（20 工具已挂载 / 约 2–5 秒内随热重载生效）"
+else
+  echo "状态: 关闭（需要时执行 obsidian-mcp-on）"
+fi
+echo "patch: $PATCH"
+echo "模板: $BLOCK $([ -f "$BLOCK" ] && echo "($(wc -c < "$BLOCK" | tr -d ' ') 字节)" || echo "缺失")"
+echo "开关标记: $(grep -c 'obsidian-mcp BEGIN' "$PATCH" 2>/dev/null || echo 0)"
+echo "代理: $(nc -z 127.0.0.1 27125 2>/dev/null && echo up || echo down) （127.0.0.1:27125，up=正常）"

@@ -1,0 +1,15 @@
+# Obsidian MCP（20 工具：vault_list/read/write/append/patch/delete/move/copy、文档地图、
+# 活动笔记、搜索、标签、命令执行、open_file、事件订阅、签名上传/下载 URL）
+# 端点走本地代理 127.0.0.1:27125（launchd com.user.obsidian-mcp-proxy），
+# 代理向插件 27124 注入 Bearer apiKey ⇒ 明文配置里零密钥（AGENTS §5）。
+# 启用：obsidian-mcp-on   停用：obsidian-mcp-off   状态：obsidian-mcp-status
+- insert:
+    - id: mcp-obsidian
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: obsidian
+        transport: streamable-http
+        url: http://127.0.0.1:27125/mcp/
+        reconnect:
+          enabled: true
+          maxAttempts: 20

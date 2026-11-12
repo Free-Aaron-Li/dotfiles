@@ -1,0 +1,28 @@
+#!/bin/bash
+# 启用 Obsidian MCP（20 工具）。只改 profile patch 的开关块；dsh-hmr 会热重载，无需重启宿主。
+set -uo pipefail
+PATCH="$HOME/.dsh/profiles/web/cordis.patch.yml"
+BLOCK="$HOME/.files/dsh/etc/obsidian-mcp.block.yml"
+NOTIFY="$HOME/.files/dsh/bin/lib/notify.sh"
+[ -f "$PATCH" ] || { echo "patch 不存在: $PATCH" >&2; exit 1; }
+[ -f "$BLOCK" ] || { echo "模板不存在: $BLOCK" >&2; exit 1; }
+if grep -q "id: mcp-obsidian" "$PATCH"; then echo "Obsidian MCP 已是启用状态（${PATCH}）"; exit 0; fi
+cp "$PATCH" "$PATCH.bak-obsidian-$(date +%Y%m%d-%H%M%S)"
+python3 - "$PATCH" "$BLOCK" <<'PY'
+import sys
+patch, block = sys.argv[1], sys.argv[2]
+text = open(patch).read()
+body = open(block).read().rstrip("\n")
+begin, end = "# >>> obsidian-mcp BEGIN", "# <<< obsidian-mcp END"
+if begin not in text or end not in text:
+    sys.exit("patch 里缺少 obsidian-mcp 开关标记")
+text = text.replace(begin + "\n" + end, begin + "\n" + body + "\n" + end, 1)
+open(patch, "w").write(text)
+PY
+sleep 3
+if grep -q "id: mcp-obsidian" "$PATCH"; then
+  echo "已启用：mcp-obsidian 块已写入，20 工具随热重载挂载（约 2–5 秒）"
+  [ -x "$NOTIFY" ] && "$NOTIFY" info "Obsidian MCP 已启用" "20 工具已挂载（热重载，无需重启）" --component obsidian-mcp --persona anna --no-sound >/dev/null 2>&1
+else
+  echo "写入失败：patch 里仍无 mcp-obsidian" >&2; exit 1
+fi
