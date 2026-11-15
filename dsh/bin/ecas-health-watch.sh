@@ -12,6 +12,11 @@
 #
 #   为什么在 Mac 侧轮询：零凭据、零入站端口（服务器不必开公网口、不必存任何推送 token）。
 #   代价：Mac 关机/离线时收不到 —— 但服务器侧仍完整记录在 health_event 表与 .jsonl 里。
+#   取不到流时的归因（2026-11-15 合理化纠正，经 --down-class 传给 core）：
+#     no-route     本机无默认路由（未联网/刚唤醒）     ← 最常见，与 ECAS 无关
+#     local-egress 有路由但出网不通（Wi-Fi/网关/DNS）  ← 与 ECAS 无关
+#     overlay      Mac→腾讯云可达 ⇒ 本机服务器或叠加网本地端
+#   告警标题一律写「ECAS 监控通道中断/失联」，不再写「ECAS 数据源不可达」，以免被误读成生产断流。
 #
 #   由 launchd 每 300s 触发（com.user.ecas-health-watch，经 lib/job-run.sh --quiet 外壳）。
 #   退出码恒 0：作业外壳对非 0 会另发一条 alert，分级由本脚本自己负责。
@@ -20,7 +25,7 @@
 # 测试钩子：ECASW_SSH_CMD / ECASW_NOTIFY_CMD / ECASW_CORE / ECASW_PYTHON / ECASW_STATE
 #           ECASW_LOGDIR / ECASW_NOW / ECASW_FIXTURE_UBUNTU / ECASW_FIXTURE_CLOUD
 #           ECASW_DISABLE_CLOUD / ECASW_FAIL_CONFIRM / ECASW_DOWN_ALERT_SECS
-#           ECASW_URGENT_CHECKS / ECASW_UBUNTU_HOST / ECASW_CLOUD_HOST
+#           ECASW_URGENT_CHECKS / ECASW_UBUNTU_HOST / ECASW_CLOUD_HOST / ECASW_DOWN_CLASS
 set -uo pipefail
 
 MODE="${1:-tick}"
@@ -50,6 +55,32 @@ mkdir -p "$LOGDIR" "$(dirname "$STATE")" 2>/dev/null
 
 log(){ printf '[%s] %s\n' "$(date -r "$NOW" '+%F %T' 2>/dev/null || date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
 
+# ---- 失联归因：每拍只探一次，两路源共用同一结论 ----
+DOWN_CLASSIFIED=0
+DOWN_CLASS_TICK="unknown"
+DOWN_NOTE_TICK=""
+DOWN_LOCAL_FAULT=0
+classify_down(){
+  DOWN_CLASSIFIED=1
+  local IFACE="" cls="unknown" note=""
+  if [ -n "${ECASW_DOWN_CLASS:-}" ]; then
+    cls="$ECASW_DOWN_CLASS"; note="测试钩子指定归因"          # 仅供回归测试
+  else
+    IFACE="$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+    if [ -z "${IFACE}" ]; then
+      cls="no-route"; note="本机无默认路由（未联网或刚唤醒）"
+    elif ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+           -o ConnectTimeout=6 "$CLOUD_HOST" 'echo ok' >/dev/null 2>&1; then
+      cls="overlay"; note="旁证：Mac→腾讯云可达，问题在本地服务器或叠加网本地端"
+    else
+      cls="local-egress"; note="旁证：Mac→腾讯云也不可达，本机出网不通（Wi-Fi/网关/DNS）"
+    fi
+  fi
+  DOWN_CLASS_TICK="$cls"; DOWN_NOTE_TICK="$note"
+  case "$cls" in no-route|local-egress) DOWN_LOCAL_FAULT=1;; *) DOWN_LOCAL_FAULT=0;; esac
+  log "归因 ${cls}（${note}）"
+}
+
 # ---- 取一路事件流：fixture > 注入命令 > 真 ssh（经叠加网） ----
 fetch(){ # host path
   local host="$1" path="$2"
@@ -71,24 +102,21 @@ run_one(){ # name label host path fixture schema
   fi
   printf '%s\n' "$content" > "$tmp"
   local fok=1; [ "$rc" -eq 0 ] || fok=0
-  local DNOTE=""
+  local DNOTE="" DCLASS="unknown" SUPPRESS=""
   if [ "$fok" = "0" ]; then
-    log "源 $name 取流失败 rc=${rc}（${label}）"
-    if [ "$name" = "ubuntu" ]; then
-      # 旁证（2026-11-10）：Mac→云端若可达，说明不是本机断网，而是本地服务器/叠加网本地端
-      if ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
-             -o ConnectTimeout=6 "$CLOUD_HOST" 'echo ok' >/dev/null 2>&1; then
-        DNOTE="旁证：Mac→腾讯云可达，问题在本地服务器或叠加网本地端"
-      else
-        DNOTE="旁证：Mac→腾讯云也不可达，优先查本机网络/叠加网"
-      fi
-      log "$DNOTE"
+    log "源 ${name} 取流失败 rc=${rc}（${label}）"
+    [ "${DOWN_CLASSIFIED}" = "1" ] || classify_down   # 归因每拍只探一次，两路源共用
+    DCLASS="${DOWN_CLASS_TICK}"; DNOTE="${DOWN_NOTE_TICK}"
+    if [ "$name" != "ubuntu" ] && [ "${DOWN_LOCAL_FAULT}" = "1" ]; then
+      SUPPRESS="--suppress-down"   # 本机断网时两路源同因：只报一次，不双横幅
+      log "本机网络故障同因，抑制 ${name} 源重复播报"
     fi
   fi
   "$PY" "$CORE" --source "$name" --label "$label" --schema "$schema" --file "$tmp" \
       --state "$STATE" --now "$NOW" --fetch-ok "$fok" \
       --fail-confirm "$FAIL_CONFIRM" --down-alert-secs "$DOWN_ALERT_SECS" \
-      --urgent-checks "$URGENT_CHECKS" --down-note "$DNOTE" >> "$ACT" 2>>"$LOG"
+      --urgent-checks "$URGENT_CHECKS" --down-note "$DNOTE" --down-class "$DCLASS" \
+      ${SUPPRESS:+$SUPPRESS} >> "$ACT" 2>>"$LOG"
   rm -f "$tmp"
 }
 

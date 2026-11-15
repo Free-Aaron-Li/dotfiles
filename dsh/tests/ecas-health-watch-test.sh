@@ -116,16 +116,60 @@ has "坏行被点名" "❓ ECAS 事件流有无法解析的行"
 
 echo "== I. 源不可达：第 2 拍 warn（2026-11-10 起快报），持续 20 分钟升 alert，恢复回执 =="
 run_tick $((T+3000)) "$TMP/nope.jsonl"
-hasnt "第 1 拍不报（低于确认阈值）" "数据源取不到"
+hasnt "第 1 拍不报（低于确认阈值）" "监控通道失联"
 run_tick $((T+3300)) "$TMP/nope.jsonl"
-has "第 2 拍 warn（FAIL_CONFIRM=2）" "📡 ECAS 数据源取不到（ubuntu-super）"
+has "第 2 拍 warn（FAIL_CONFIRM=2）" "📡 ECAS 监控通道失联（ubuntu-super）"
+has "warn 明确「不是采集/入库」" "不是 ECAS 采集/入库"
 run_tick $((T+3600)) "$TMP/nope.jsonl"
-chk "第 3 拍不重复 warn（累计 1 条）" "$(grep -c '📡 ECAS 数据源取不到' "$NOTIFYLOG")" "1"
+chk "第 3 拍不重复 warn（累计 1 条）" "$(grep -c '📡 ECAS 监控通道失联' "$NOTIFYLOG")" "1"
 run_tick $((T+7200)) "$TMP/nope.jsonl"
-has "持续 30 分钟升 alert" "📡 ECAS 数据源持续不可达（ubuntu-super）"
+has "持续 30 分钟升 alert" "📡 ECAS 监控通道中断"
+has "alert 点明这是监控盲区" "监控盲区"
+hasnt "旧误导读法已消失" "ECAS 数据源持续不可达"
 run_tick $((T+7500))
-has "恢复回执" "✅ ECAS 数据源已恢复（ubuntu-super）"
+has "恢复回执" "✅ ECAS 监控通道已恢复（ubuntu-super）"
 chk "恢复后 fail 归零" "$(grep -c '^src.ubuntu.fail=0' "$TMP/state")" "1"
+
+echo "== I2. 断流归因：本机无网 vs 服务器/叠加网（--down-class，2026-11-15 合理化纠正） =="
+S2="$TMP/state-cls"; E2="$TMP/empty.jsonl"; : > "$E2"
+cls_out(){ # now class
+  "$CORE" --source ubuntu --label ubuntu-super --schema watchdog --file "$E2" \
+    --state "$S2" --now "$1" --fetch-ok 0 --fail-confirm 1 --down-class "$2" \
+    --down-note "旁证" 2>/dev/null | cut -f3,6
+}
+case "$(cls_out 3000000 no-route)" in
+  *"监控通道失联"*"本机没有默认路由"*) ok "no-route：通道口径 + 本机归因";;
+  *) no "no-route 归因不对：$(cls_out 3000000 no-route)";;
+esac
+rm -f "$S2"
+case "$(cls_out 3000000 no-route; cls_out 3002000 no-route | tail -1)" in
+  *"监控通道中断"*"本机没有默认路由"*) ok "no-route：持续够久给出中断时长 + 归因";;
+  *) no "no-route 中断告警不对";;
+esac
+rm -f "$S2"
+case "$(cls_out 3000000 overlay)" in
+  *"本地服务器或叠加网"*) ok "overlay：归因指向本地服务器/叠加网";;
+  *) no "overlay 归因不对：$(cls_out 3000000 overlay)";;
+esac
+rm -f "$S2"
+case "$(cls_out 3000000 local-egress)" in
+  *"本机有默认路由但出网不通"*) ok "local-egress：归因指向本机出网";;
+  *) no "local-egress 归因不对";;
+esac
+"$CORE" --source ubuntu --schema watchdog --file "$E2" --state "$S2" \
+  --fetch-ok 0 --down-class bogus >/dev/null 2>&1
+chk "非法归因被 argparse 拒绝（退出码非 0）" "$([ $? -ne 0 ] && echo rejected || echo accepted)" "rejected"
+
+echo "== L. 本机网络故障：两路源只报一次（不双横幅，2026-11-15） =="
+cp "$TMP/state" "$TMP/state.keep"
+: > "$NOTIFYLOG"
+ECASW_DOWN_CLASS=no-route run_tick $((T+20000)) "$TMP/nope.jsonl" "$TMP/nope.jsonl"
+ECASW_DOWN_CLASS=no-route run_tick $((T+20300)) "$TMP/nope.jsonl" "$TMP/nope.jsonl"
+chk "ubuntu 源照常报 1 条" "$(grep -c '监控通道失联（ubuntu-super）' "$NOTIFYLOG")" "1"
+chk "cloud 源被抑制（0 条）" "$(grep -c '监控通道失联（腾讯云）' "$NOTIFYLOG")" "0"
+chk "归因写进告警" "$(grep -c '归因 no-route' "$NOTIFYLOG")" "1"
+chk "cloud 源状态仍记账" "$(grep -c '^src.cloud.fail=2' "$TMP/state")" "1"
+mv "$TMP/state.keep" "$TMP/state"
 
 echo "== J. 状态文件与指纹上限 =="
 chk "指纹按 h 行登记" "$([ "$(grep -c '^h ' "$TMP/state")" -ge 8 ] && echo yes || echo no)" "yes"
