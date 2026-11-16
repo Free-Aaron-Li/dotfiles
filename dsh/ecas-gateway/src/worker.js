@@ -49,6 +49,7 @@ const API_ROUTES = new Map([
   ['/api/alarms/scan',    ['POST']],
   ['/api/export.csv',     ['GET', 'HEAD']],
   ['/api/export/shifts',  ['GET', 'HEAD']],           // 按班次导出 Excel（单班 xlsx / 多班 zip）
+  ['/api/export/jobs',    ['POST']],                   // 建导出任务（2026-11-16 任务化；状态/下载是只读 GET，走下面的前缀放行）
   ['/api/shifts',         ['GET', 'HEAD']],           // 班次清单（导出前的预览）
   ['/ws/readings',        ['GET']],                   // WebSocket 升级
 ]);
