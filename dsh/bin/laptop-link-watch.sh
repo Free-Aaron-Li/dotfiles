@@ -15,6 +15,10 @@
 #   ② Mac 侧叠加网故障（仅归因 mac/mac_noproc）持续 ESCALATE_SECS(默认 1800) → 升级 critical（夜间也不静音）
 #      ★ 2026-10-01（先生令）：若本机（Mac）自己已无外网（锚点 ping 不通），远端/叠加网不可用属预期
 #        ⇒ 归因 offline：只记日志、不 alert、不升级 critical（离线时弹「叠加网故障+重启命令」没有意义）。
+#   ★ 2026-11-16（先生令「收一收」）：本脚本所有通知标题一律以「本地算力链路」开头，
+#     并与 ECAS 监控通道告警互指——两条链路共用同一张叠加网，但断的影响面不同
+#     （本条只影响 hindsight 本地大模型，不涉及 ECAS 采集/看板），避免 11-16 08:30
+#     那次「Mac 侧叠加网仍未恢复」被误读成 ECAS/整网故障。
 #   ③ 通信恢复 → alert「✅ 本地算力已启动」+ 算力源明细（档位/模型/端点/游戏本模型表/中断时长/归因）
 #   ④ ★ 2026-10-15（先生令「按推荐运行」）：归因 mac/mac_noproc 时**自动重启 EasyTier**，不再只弹提示。
 #      机制＝一次性安装 /etc/sudoers.d/easytier-watch（免密只授权这一条 kickstart），看门拍即可自愈；
@@ -132,10 +136,10 @@ et_log_tail(){ [ "$EASYTIER_LOG" = "-" ] && { echo "（未读）"; return; }
 # ---------- 播报 ----------
 alert_mac_fault(){ local pid="$1" pe="$2" tier
   tier=$(tier_info | cut -d'|' -f1)
-  nlog alert "⚠️ Mac 侧叠加网故障（EasyTier 疑似卡死）" \
+  nlog alert "⚠️ 本地算力链路中断（Mac 侧叠加网故障）" \
     "游戏本与另一台叠加网节点同时不可达 ⇒ 断的是 Mac 这侧，不是游戏本离线；本地算力已落本机兜底" \
     --persona kagemusha \
-    --points "easytier-core pid=${pid:-（未运行）}；ubuntu 节点($PEER_IP:$PEER_PORT)=$( [ "$pe" = 1 ] && echo 通 || echo 不通 )；hindsight 档位=${tier}（$(tier_label "$tier")）；/tmp/easytier.log 末行：$(et_log_tail)" \
+    --points "影响面：仅本地算力（hindsight）链路，不涉及 ECAS 采集/看板；easytier-core pid=${pid:-（未运行）}；ubuntu 节点($PEER_IP:$PEER_PORT)=$( [ "$pe" = 1 ] && echo 通 || echo 不通 )；hindsight 档位=${tier}（$(tier_label "$tier")）；/tmp/easytier.log 末行：$(et_log_tail)" \
     --cause "EasyTier 进程可能卡死（2026-09-27 08:35 那次：进程活着、0% CPU、13 分钟零日志、重连计数冻结在 1428）" \
     --advice "重启一条命令即可（会弹管理员授权框）：${RESTART_HINT}" ; }
 
@@ -145,10 +149,11 @@ escalate_mac_fault(){ local pid="$1" dur="$2" attr="${3:-mac}"
   #   通知却写成「Mac 这侧断网」，与事实相反（先生 2026-10-05 23:34 收到的正是这条）。
   case "$attr" in
     mac|mac_noproc)
-      nlog critical "🔴 Mac 侧叠加网仍未恢复" \
-        "Mac 这侧断网已持续 ${dur}，本地算力一直跑本机兜底（游戏本算力用不上）" \
+      nlog critical "🔴 本地算力链路中断仍未恢复（Mac 侧叠加网故障）" \
+        "Mac 这侧断网已持续 ${dur}，本地算力一直跑本机兜底（游戏本算力用不上）；"
+        "只影响 hindsight 本地大模型，不涉及 ECAS 采集/看板" \
         --persona kagemusha \
-        --points "easytier-core pid=${pid:-（未运行）}；见 ~/.dsh/logs/laptop-link-watch.log；先前那条 alert 里的重启命令可直接粘到终端" \
+        --points "easytier-core pid=${pid:-（未运行）}；见 ~/.dsh/logs/laptop-link-watch.log；先前那条 alert 里的重启命令可直接粘到终端；若同时看到「ECAS 监控通道失联」，两条链路共用同一张叠加网 ⇒ 优先按叠加网本地端排查" \
         --cause "Mac 侧叠加网故障持续未恢复（多为 EasyTier 卡死且无自动重启）" \
         --advice "执行：${RESTART_HINT}" ;;
     *)
@@ -196,7 +201,7 @@ et_auto_restart(){ local pid="$1" attr="$2" n win last gap rc ok2 pe2
   n=$((n + 1)); f_et_n="$n"; f_et_win="$win"; f_et_last="$NOW"
   if [ "$rc" -ne 0 ]; then
     log "自动重启 EasyTier：命令失败 rc=${rc}（多为未安装免密授权 /etc/sudoers.d/easytier-watch）"
-    nlog warn "叠加网自愈不可用（自动重启被拒）" \
+    nlog warn "本地算力链路·叠加网自动重启被拒" \
       "看门已判定 Mac 侧叠加网故障，但自动重启 EasyTier 被拒（sudo 需要密码 / 未装授权）⇒ 仍需手工重启" \
       --persona kagemusha \
       --points "attr=${attr}；easytier-core pid=${pid:-NONE}；见 ~/.dsh/logs/laptop-link-watch.log" \
@@ -209,7 +214,7 @@ et_auto_restart(){ local pid="$1" attr="$2" n win last gap rc ok2 pe2
   pe2=0; peer_ok && pe2=1
   if [ "$ok2" = 1 ]; then
     log "自动重启 EasyTier：成功（${ET_RESTART_WAIT}s 后端点已应答，peer=${pe2}）"
-    nlog info "叠加网已自动重启并恢复" \
+    nlog info "本地算力链路·叠加网已自动重启并恢复" \
       "看门判定 Mac 侧叠加网故障后自动 kickstart EasyTier，${ET_RESTART_WAIT}s 内游戏本端点恢复应答" \
       --persona anna \
       --points "本窗口第 ${n}/${ET_RESTART_MAX} 次；attr=${attr}；peer=$pe2" \
@@ -217,7 +222,7 @@ et_auto_restart(){ local pid="$1" attr="$2" n win last gap rc ok2 pe2
       --advice "无需操作"
   else
     log "自动重启 EasyTier：已执行但 ${ET_RESTART_WAIT}s 后仍不通（peer=${pe2}）"
-    nlog warn "叠加网自动重启后仍未恢复" \
+    nlog warn "本地算力链路·叠加网重启后仍未恢复" \
       "已 kickstart EasyTier，但游戏本端点仍无应答（可能游戏本侧离线或隧道未重新协商）" \
       --persona kagemusha \
       --points "本窗口第 ${n}/${ET_RESTART_MAX} 次；attr=${attr}；peer=$pe2" \

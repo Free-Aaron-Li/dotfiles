@@ -88,8 +88,8 @@ chk "重启命令执行次数" "$(nrestart)" "1"
 chk "状态 et_restarts" "$(stat et_restarts)" "1"
 chk "状态 et_last_restart" "$(stat et_last_restart)" "1000001"
 chk "日志『自动重启 EasyTier：执行』" "$(wlogged '自动重启 EasyTier：执行')" "1"
-chk "发过 info『叠加网已自动重启并恢复』" "$(notified '叠加网已自动重启并恢复')" "1"
-chk "未发『仍未恢复』warn" "$(notified '叠加网自动重启后仍未恢复')" "0"
+chk "发过 info『叠加网已自动重启并恢复』" "$(notified '本地算力链路·叠加网已自动重启并恢复')" "1"
+chk "未发『仍未恢复』warn" "$(notified '本地算力链路·叠加网重启后仍未恢复')" "0"
 
 say "② 限流：< 600s 内不再重启，且记『跳过』"
 flap 1000060
@@ -119,13 +119,13 @@ reset; B=$(nrestart)
 dn 1010000 1 1 1 0
 chk "命令被执行（B+1）" "$(nrestart)" "$((B + 1))"
 chk "日志『命令失败 rc=1』" "$(wlogged '命令失败 rc=1')" "1"
-chk "发过 warn『叠加网自愈不可用』" "$(notified '叠加网自愈不可用')" "1"
+chk "发过 warn『本地算力链路·叠加网自动重启被拒』" "$(notified '本地算力链路·叠加网自动重启被拒')" "1"
 
 say "⑦ 重启未修好链路（rc=0 但探针仍不通）→ warn『仍未恢复』"
 reset; B=$(nrestart)
 dn 1020000 1 1 0 0
 chk "命令被执行（B+1）" "$(nrestart)" "$((B + 1))"
-chk "发过 warn『仍未恢复』" "$(notified '叠加网自动重启后仍未恢复')" "1"
+chk "发过 warn『仍未恢复』" "$(notified '本地算力链路·叠加网重启后仍未恢复')" "1"
 
 say "⑧ ET_RESTART=0 → 完全关闭自愈"
 reset; B=$(nrestart)

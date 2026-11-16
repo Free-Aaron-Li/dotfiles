@@ -12,8 +12,11 @@
   · 首次运行只建基线：状态文件不存在时只登记指纹、不播报，避免把历史事件一次性刷屏。
   · 按内容指纹去重：同一行永不重复播报；指纹只保留最近 HASH_CAP 条。
   · 与服务器侧 ecas-watchdog.sh 同源语义：event=problem / cleared。
-  · 数据源可达性：连续 FAIL_CONFIRM 拍取不到 ⇒ warn（只入事件流）；
+  · 监控通道可达性：连续 FAIL_CONFIRM 拍取不到 ⇒ warn（只入事件流）；
     持续 DOWN_ALERT_SECS 仍取不到 ⇒ alert（横幅），恢复后报 info。
+  · 措辞口径（2026-11-15 先生令「合理化纠正」）：这条链路断的是「Mac 读服务器事件流」，
+    不是 ECAS 采集/入库 ⇒ 标题一律写「ECAS 监控通道」，并按 --down-class 归因
+    （本机无路由 / 本机出网不通 / 叠加网或服务器侧 / 未定），避免被误读成生产断流。
   · 只依赖标准库；兼容 macOS 自带 /usr/bin/python3 (3.9)。
 """
 import argparse
@@ -28,17 +31,45 @@ TAB = "\t"
 COMPONENT = "ecas-health"
 
 # 采集/服务链路上的关键检查项：严重故障夜里也要能叫醒先生 ⇒ 直接 critical
-DEFAULT_URGENT = "db,fresh,collector,api"
+DEFAULT_URGENT = "db,fresh,conc,flow,collector,api,broker,rtu"
 
 ADVICE = {
     "db": "在 ubuntu-super 上 `docker compose ps`、`docker logs --tail 50 ecas-db`",
     "fresh": "数据停更：先看 DTU 与采集器 `docker logs --tail 50 ecas-collector`，再查 485 链路",
     "collector": "`docker logs --tail 50 ecas-collector`；确认 MQTT 中转（腾讯云 ecas-mqtt-relay.service）在跑",
     "api": "`curl -s http://10.10.10.11:18080/healthz`；`docker logs --tail 50 ecas-api`",
+    "conc": "浓度计断流：`docker ps | grep mosquitto`、`docker logs --tail 50 ecas-mosquitto`；"
+            "再看 /opt/ecas/rtu-master/logs/rtu-live.jsonl 里浓度帧的 mqtt 字段是否为 true",
+    "flow": "流量计断流：`tail -20 /opt/ecas/flow/*.jsonl`；`systemctl status ecas-flow-ingest`",
+    "broker": "MQTT broker 异常：`docker inspect -f '{{.State.Status}}' ecas-mosquitto`；"
+              "`ss -ltn | grep -E ':(1883|8884)'`；配置缺失时跑 `bash /opt/ecas/watchdog/ecas-mqtt-selfheal.sh`",
+    "rtu": "采集主站异常：`docker logs --tail 50 ecas-rtu-master`；"
+           "`stat -c %y /opt/ecas/rtu-master/logs/rtu-live.jsonl`（超过 3 分钟不动=采集停了）",
+    "config": "MQTT 三份配置有缺失：`ls -la /opt/ecas/mqtt/`；自愈 `bash /opt/ecas/watchdog/ecas-mqtt-selfheal.sh`",
     "backup": "看 /data 下最新 .dump 与 `systemctl list-timers ecas-backup.timer`",
     "disk": "`df -h /data /`；清理旧备份或扩容",
 }
 ADVICE_DEFAULT = "在 ubuntu-super 上手工跑 `bash /opt/ecas/watchdog/ecas-watchdog.sh` 复查"
+
+# 监控通道失联的归因（由 ecas-health-watch.sh 探测后经 --down-class 传入）
+DOWN_CLASS_SHORT = {
+    "no-route": "本机当前无默认路由",
+    "local-egress": "本机出网不通",
+    "overlay": "云端可达，疑本地服务器/叠加网",
+    "unknown": "原因未定",
+}
+DOWN_CLASS_CAUSE = {
+    "no-route": "本机没有默认路由（Mac 未联网或刚唤醒），与 ECAS 采集无关",
+    "local-egress": "本机有默认路由但出网不通（Wi-Fi 关联/网关/DNS），与 ECAS 采集无关",
+    "overlay": "Mac→腾讯云可达，问题在本地服务器或叠加网本地端",
+    "unknown": "Mac 读取服务器事件流失败（本机网络、叠加网或服务器侧）",
+}
+DOWN_CLASS_ADVICE = {
+    "no-route": "本机联网后自愈；若怀疑合盖休眠：`pmset -g log | grep -i 'Clamshell Sleep'`",
+    "local-egress": "查本机网络：`ipconfig getsummary en0`、`ipconfig getifaddr en0`；重连 Wi-Fi 后再看下一拍",
+    "overlay": "`ssh ubuntu-super 'echo ok'`、`pgrep -x easytier-core`；叠加网卡死时重载 com.easytier.daemon；若同时收到「本地算力链路中断」，两条链路共用同一张叠加网 ⇒ 先查 EasyTier 本地端",
+    "unknown": "`ssh ubuntu-super 'echo ok'`；再看本机是否刚唤醒/断网（`pmset -g log`）",
+}
 
 SEC_RE = re.compile(r"口令|认证|伪造|劫持|越权|爆破|攻击|fail", re.I)
 CRIT_RE = re.compile(r"严重|危险|致命|crit|error", re.I)
@@ -98,7 +129,7 @@ def save_state(path, scal, hashes):
 
 
 # ---------------------------------------------------------------- 事件 → 动作
-def from_watchdog(rec, raw, src_label, chk, urgent):
+def from_watchdog(rec, raw, src_label, chk, urgent, now=0, gap=3600, lastt=None):
     """ubuntu-super /var/log/ecas/watchdog.jsonl
        {"ts":..,"check":..,"status":"ok|warn|crit","event":"problem|cleared","detail":..}"""
     check = san(rec.get("check") or "?", 40)
@@ -109,7 +140,8 @@ def from_watchdog(rec, raw, src_label, chk, urgent):
     prev = chk.get(check, "warn")
 
     if event == "cleared" or (not event and status == "ok"):
-        lvl = "alert" if prev == "crit" else "info"
+        # 2026-11-11 先生令「看门狗提示不要那么频繁」：恢复正常只入事件流，不弹横幅/不响铃
+        lvl = "info"
         chk[check] = "ok"
         return act(lvl, "anna",
                    "✅ ECAS 看门狗已恢复：%s" % check,
@@ -126,7 +158,22 @@ def from_watchdog(rec, raw, src_label, chk, urgent):
     elif crit:
         lvl, sound = "alert", 1
     else:
-        lvl, sound = "alert", 0
+        lvl, sound = "warn", 0
+    # 间隔限流（2026-11-11）：同一检查项同一级别 gap 秒内只打扰一次；
+    # 级别升级（warn→crit）不受限，避免把真故障也压掉。
+    key = check
+    last = 0
+    if lastt is not None:
+        try:
+            last = int(lastt.get(key, 0))
+        except ValueError:
+            last = 0
+    escalated = (status == "crit" and prev != "crit")
+    if lastt is not None and not escalated and last and (now - last) < gap:
+        chk[check] = status if status in ("warn", "crit") else "crit"
+        return None
+    if lastt is not None:
+        lastt[key] = now
     chk[check] = status if status in ("warn", "crit") else "crit"
     return act(lvl, "kagemusha",
                "⚠️ ECAS 看门狗：%s %s" % (check, "严重" if crit else "警告"),
@@ -189,6 +236,14 @@ def main():
     ap.add_argument("--fail-confirm", type=int, default=3)
     ap.add_argument("--down-alert-secs", type=int, default=1800)
     ap.add_argument("--urgent-checks", default=DEFAULT_URGENT)
+    ap.add_argument("--down-note", default="", help="监控通道不可达时的旁证（例如云端是否可达）")
+    ap.add_argument("--suppress-down", action="store_true",
+                    help="本拍失联已由另一路源按同一归因播报过时，只记账不重复播报")
+    ap.add_argument("--down-class", default="unknown",
+                    choices=["no-route", "local-egress", "overlay", "unknown"],
+                    help="监控通道失联归因：本机无路由 / 本机出网不通 / 叠加网或服务器侧 / 未定")
+    ap.add_argument("--notify-gap", type=int, default=3600,
+                    help="同一检查项同级别的播报最小间隔（秒），默认 3600")
     ap.add_argument("--hash-cap", type=int, default=400)
     ap.add_argument("--max-actions", type=int, default=12)
     a = ap.parse_args()
@@ -213,29 +268,39 @@ def main():
         fail, ok = gi("fail") + 1, 0
         down_since = gi("down_since")
         alerted = gi("alerted")
+        cls = a.down_class if a.down_class in DOWN_CLASS_CAUSE else "unknown"
         if fail == a.fail_confirm:
             down_since = down_since or now
             out.append(act("warn", "kagemusha",
-                           "📡 ECAS 数据源取不到（%s）" % label,
-                           "连续 %d 拍未能读取事件流；可能只是叠加网抖动" % fail,
-                           points="来源 %s；连续失败 %d 拍" % (label, fail),
-                           cause="ssh 经叠加网读取事件流失败（网络抖动或服务器不可达）",
-                           advice="若持续会升级为 alert；可先 `ssh %s 'echo ok'` 手测" % label,
-                           detail="数据源 %s" % label, sound=0))
+                           "📡 ECAS 监控通道失联（%s）" % label,
+                           "连续 %d 拍未能读取事件流（%s）；断的是 Mac 读服务器的通道，"
+                           "不是 ECAS 采集/入库" % (fail, DOWN_CLASS_SHORT[cls]),
+                           points="；".join(x for x in ["来源 %s" % label, "连续失败 %d 拍" % fail,
+                                                        "归因 %s" % cls,
+                                                        san(a.down_note, 120)] if x),
+                           cause=DOWN_CLASS_CAUSE[cls],
+                           advice=DOWN_CLASS_ADVICE[cls],
+                           detail="监控通道 %s（事件流）" % label, sound=0))
         if down_since and (now - down_since) >= a.down_alert_secs and not alerted:
+            mins = (now - down_since) // 60
             out.append(act("alert", "kagemusha",
-                           "📡 ECAS 数据源持续不可达（%s）" % label,
-                           "已连续 %d 分钟取不到事件流，期间服务器侧告警无法送达" % ((now - down_since) // 60),
-                           points="来源 %s；连续失败 %d 拍；已持续 %d 分钟" % (label, fail, (now - down_since) // 60),
-                           cause="叠加网或服务器侧故障",
-                           advice="在 Mac 上 `ssh %s 'echo ok'`、`pgrep -x easytier-core`；" % label +
-                                  "叠加网卡死可用 osascript 提权 kickstart com.easytier.daemon",
-                           detail="数据源 %s" % label, sound=1))
+                           "📡 ECAS 监控通道中断 %d 分钟（%s）" % (mins, label),
+                           "已连续 %d 分钟（%d 拍）取不到事件流：这段时间是监控盲区，"
+                           "服务器侧采集仍在跑，只是告警送不到你面前（%s）"
+                           % (mins, fail, DOWN_CLASS_SHORT[cls]),
+                           points="；".join(x for x in ["来源 %s" % label, "连续失败 %d 拍" % fail,
+                                                        "已持续 %d 分钟" % mins, "归因 %s" % cls,
+                                                        san(a.down_note, 120)] if x),
+                           cause=DOWN_CLASS_CAUSE[cls],
+                           advice=DOWN_CLASS_ADVICE[cls] + "；盲区内容见服务器 health_event 表",
+                           detail="监控通道 %s（事件流）" % label, sound=1))
             alerted = 1
         sc[p + "fail"] = str(fail)
         sc[p + "ok"] = "0"
         sc[p + "down_since"] = str(down_since or 0)
         sc[p + "alerted"] = str(alerted)
+        if a.suppress_down:
+            out = []   # 同一拍里另一路源已按同一归因播报 ⇒ 不双横幅，但状态照记
         save_state(a.state, sc, hashes)
         sys.stdout.write("".join(x + "\n" for x in out[:a.max_actions]))
         return 0
@@ -247,12 +312,14 @@ def main():
         mins = int((now - was_down) // 60) if was_down else 0
         lvl = "alert" if gi("alerted") else "info"
         out.append(act(lvl, "anna",
-                       "✅ ECAS 数据源已恢复（%s）" % label,
-                       "事件流重新可读（中断约 %d 分钟）" % mins,
-                       points="来源 %s；中断约 %d 分钟" % (label, mins),
-                       cause="叠加网/服务器已恢复",
-                       advice="无需处理；其间错过的服务器告警已由服务器侧看门狗记入 health_event 表",
-                       detail="数据源 %s" % label, sound=1 if lvl == "alert" else 0))
+                       "✅ ECAS 监控通道已恢复（%s）" % label,
+                       "事件流重新可读，监控盲区约 %d 分钟（%d 拍失败）；"
+                       "其间服务器侧若有事件，已记入 health_event 表"
+                       % (mins, gi("fail")),
+                       points="来源 %s；盲区约 %d 分钟" % (label, mins),
+                       cause="本机网络、叠加网或服务器已恢复",
+                       advice="核对盲区：`ssh ubuntu-super` 后查 health_event 表该时间段行数；无需其他处理",
+                       detail="监控通道 %s（事件流）" % label, sound=1 if lvl == "alert" else 0))
     sc[p + "fail"] = "0"
     sc[p + "ok"] = str(ok)
     sc[p + "down_since"] = "0"
@@ -272,6 +339,10 @@ def main():
     for k, v in sc.items():
         if k.startswith("chk.%s." % a.source):
             chk[k.split(".", 2)[2]] = v
+    lastt = {}
+    for k, v in sc.items():
+        if k.startswith("notif.%s." % a.source):
+            lastt[k.split(".", 2)[2]] = v
 
     new_hashes = []
     for raw in lines:
@@ -298,7 +369,9 @@ def main():
                            detail=raw[:600], sound=0))
             continue
         if a.schema == "watchdog":
-            out.append(from_watchdog(rec, raw, label, chk, urgent))
+            got = from_watchdog(rec, raw, label, chk, urgent, now=now, gap=a.notify_gap, lastt=lastt)
+            if got:
+                out.append(got)
         else:
             out.append(from_mqttwatch(rec, raw, label))
 
@@ -314,6 +387,8 @@ def main():
 
     # 保存：指纹保留最近 hash_cap 条；检查项状态按源记录
     hashes = (hashes + new_hashes)[-a.hash_cap:]
+    for k, v in lastt.items():
+        sc["notif.%s.%s" % (a.source, k)] = str(v)
     for k, v in chk.items():
         sc["chk.%s.%s" % (a.source, k)] = v
 
