@@ -23,6 +23,7 @@
 #  ③ 无唤醒感知：故障高度集中在睡醒后 0~40 秒，v1 只能等下一拍。
 #
 # 本版判活 = 网关 + IP 连通 + DNS(fake-ip) + 直连 + **代理通道** + 端口 + 进程 + TUN 全绿才算健康。
+# 探针抗抖动（v4.1）：direct/proxy 各三目标、末位前 sleep 1 —— 单发探针曾把偶发抖动判成断网。
 # 自愈阶梯按故障类型分层，且尽量不重启 App：
 #   relay 类（直连通、代理死）：踢连接 → 切到自动组/最优节点 → 重建 TUN → 重启 App → Wi-Fi 断电重连
 #   tun  类（直连也死）      ：重建 TUN → 重启 App → Wi-Fi 断电重连
@@ -109,12 +110,16 @@ probe_dns_real() {  # 真实解析路径（走 DoH/DoT 上游）
   out=$(dig +short +time=2 +tries=1 @127.0.0.1 -p 5335 www.apple.com 2>/dev/null | head -1)
   [ -n "${out:-}" ]
 }
+# 三目标 + 末位前 sleep 1：单发探针会把偶发网络抖动判成断网 → 误自愈（2026-11-17 实测过一次 proxy=0 假死）
 probe_direct() {
   local c
   c=$(curl -s -m 6 -o /dev/null -w '%{http_code}' http://captive.apple.com/hotspot-detect.html 2>/dev/null || echo 000)
   [ "$c" = 200 ] && return 0
   c=$(curl -s -m 6 -o /dev/null -w '%{http_code}' http://www.baidu.com 2>/dev/null || echo 000)
-  [ "$c" = 200 ]
+  [ "$c" = 200 ] && return 0
+  sleep 1
+  c=$(curl -s -m 6 -o /dev/null -w '%{http_code}' http://connect.rom.miui.com/generate_204 2>/dev/null || echo 000)
+  [ "$c" = 204 ]
 }
 probe_proxy() {
   local c
@@ -122,6 +127,9 @@ probe_proxy() {
   case "$c" in 200|301|302|404) return 0;; esac
   c=$(curl -s -m 8 -o /dev/null -w '%{http_code}' -x "http://$MIXED" https://www.gstatic.com/generate_204 2>/dev/null || echo 000)
   case "$c" in 204|200) return 0;; esac
+  sleep 1
+  c=$(curl -s -m 6 -o /dev/null -w '%{http_code}' -x "http://$MIXED" https://api.ipify.org 2>/dev/null || echo 000)
+  case "$c" in 200) return 0;; esac
   PROXY_CODE="${c:-000}"
   return 1
 }
