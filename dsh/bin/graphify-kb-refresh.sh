@@ -73,7 +73,16 @@ fail() {
   exit 1
 }
 
+# launchd starts with a minimal PATH, so `node` is not on it even though every
+# interactive shell finds it. Resolve once, with the Homebrew locations as
+# fallbacks, and export a PATH that covers the tools graphify shells out to.
+export PATH="${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 NODE_BIN="$(command -v node || true)"
+if [ -z "${NODE_BIN}" ]; then
+  for candidate in /opt/homebrew/bin/node /usr/local/bin/node "${HOME}/.local/bin/node"; do
+    if [ -x "${candidate}" ]; then NODE_BIN="${candidate}"; break; fi
+  done
+fi
 
 if [ "${MODE}" = "check" ]; then
   if [ -f "${GRAPH_DIR}/graph.json" ]; then
@@ -198,7 +207,9 @@ label_domains() {
     log "WARN: 取不到 DEEPSEEK_API_KEY，跳过中文域名"
     return 0
   fi
-  out="$(DEEPSEEK_API_KEY="${key}" "${NODE_BIN}" "${PLUGIN_DIR}/scripts/label-knowledge-zh.mjs" "${GRAPH_DIR}" 2>&1)"
+  # --min-size 1: even a one-node domain shows up in the 知识域 table, so it gets
+  # a Chinese name too rather than falling back to graphify's English label.
+  out="$(DEEPSEEK_API_KEY="${key}" "${NODE_BIN}" "${PLUGIN_DIR}/scripts/label-knowledge-zh.mjs" "${GRAPH_DIR}" --min-size 1 2>&1)"
   status=$?
   printf '%s\n' "${out}" >>"${LOG}"
   if [ "${status}" -ne 0 ]; then
