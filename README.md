@@ -55,7 +55,7 @@ ls -l ~/.local/bin | grep -F '/.files/'
 |---|---|
 | `bin/` | **60 个日常作业脚本**（下面按域分组） |
 | `bin/lib/` | 公共库：`notify.sh`（统一通知）、`job-run.sh`（launchd 外壳）、`docs-guard.sh`、`dsh-keywrap.sh`、`dsh-web-guard.sh`、`dsh-web-preflight.sh`、`log-maintain.sh`、`lint-fullwidth-var.py`、`startup-watch.sh`、`KagemushaNotify.swift` 等 |
-| `patches/` | 8 个改动留档，每个含 `README.md` + `ROLLBACK.md` + 安装器 |
+| `patches/` | 9 个改动留档（另有 6 个单文件 `.patch/.diff`），目录型每个含 `README.md` + `ROLLBACK.md` + 安装器 |
 | `tests/` | 11 个离线回归（`dp-offline-test.sh`、`route-*-test.sh`、`dsh-web-preflight-test.sh`…），改完 `bin/` 相关脚本应跑一遍 |
 | `apps/` | `daily-deck`、`word-review` 两个小应用 |
 | `bbm/` | epub 双语翻译工具链 |
@@ -72,6 +72,7 @@ ls -l ~/.local/bin | grep -F '/.files/'
 | **hindsight** | `hindsight-route.sh`、`hindsight-daemon.sh`、`hindsight-cost-sync.mjs`、`hindsight-token-cap-guard.py`、`hindsight-pipeline-watch.sh`、`hindsight-quarantine-recover.sh`、`hindsight-cloud-notice.sh`、`hindsight-consolidation-arity-guard.py` |
 | **凭据** | `cred-keychain.sh`、`cred-keys-sync.sh`、`cred-keys-volume-sync.sh`、`keys-volume-fields.py` |
 | **索引/记忆** | `docidx.py`、`docidx_ocr.py`、`memsearch-maintenance.sh` |
+| **图谱** | `graphify-update.sh`（上游 PyPI 升级，launchd 03:20）、`graphify-kb-refresh.sh`（知识库语料→建图→中文域名→索引，launchd 03:40） |
 | **ECAS** | `ecas-health-watch.sh`、`ecas-cloud-mode-watch.sh`、`ecas-weekly-note-remind.sh` |
 | **日常/打卡** | `daily-deck-daily.sh`、`daily-routine-check.sh`、`english-daily.sh`、`guide-daily.sh`、`mole-maintain.sh`、`youtrack-issue-watch.sh`、`git-autocommit.sh` |
 | **硬件** | `laptop-fan-temp-watch.sh`、`laptop-fan.sh`、`laptop-ollama-game-toggle.bat` |
