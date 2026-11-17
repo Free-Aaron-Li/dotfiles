@@ -13,7 +13,7 @@
       "service": "keys/aegis/aegis-export-20260905-212005.json",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "amap/keys.toml": {
       "bytes": 38,
@@ -36,7 +36,7 @@
       "service": "keys/amap/keys.toml",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "bugzilla/api_key.txt": {
       "bytes": 41,
@@ -59,7 +59,7 @@
       "service": "keys/bugzilla/api_key.txt",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/dida-mcp-token.json": {
       "bytes": 178,
@@ -87,7 +87,7 @@
         }
       ],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/dsh-credentials.yaml": {
       "bytes": 501,
@@ -148,7 +148,7 @@
       "service": "keys/dsh/dsh-credentials.yaml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/dsh-settings.yaml": {
       "bytes": 923,
@@ -177,7 +177,7 @@
       "service": "keys/dsh/dsh-settings.yaml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/easytier-mac-config.toml": {
       "bytes": 636,
@@ -205,7 +205,7 @@
         }
       ],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/hindsight-coding-agent.env": {
       "bytes": 38052,
@@ -271,7 +271,7 @@
         }
       ],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/ollama-id_ed25519": {
       "bytes": 387,
@@ -294,7 +294,7 @@
       "service": "keys/dsh/ollama-id_ed25519",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/remote-web-ui-devices.json": {
       "bytes": 708,
@@ -308,7 +308,7 @@
       "service": "keys/dsh/remote-web-ui-devices.json",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/shell-secrets.env": {
       "bytes": 285,
@@ -339,7 +339,7 @@
       "service": "keys/dsh/shell-secrets.env",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "dsh/zshrc-pre-keys-migration.bak": {
       "bytes": 15307,
@@ -354,7 +354,7 @@
       "service": "keys/dsh/zshrc-pre-keys-migration.bak",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "easytier/easytier.toml": {
       "bytes": 127,
@@ -377,12 +377,28 @@
       "service": "keys/easytier/easytier.toml",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:35"
+      "updated": "2026-11-17 19:43"
     },
     "ecas/mqtt.toml": {
-      "bytes": 1926,
+      "bytes": 1929,
       "encoding": "base64",
       "fields": [
+        {
+          "bytes": 17,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "password_back",
+          "parts": 1,
+          "service_suffix": "password_back"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "password",
+          "parts": 1,
+          "service_suffix": "password"
+        },
         {
           "bytes": 32,
           "chunk_size": 3600,
@@ -390,6 +406,22 @@
           "name": "monitor_password",
           "parts": 1,
           "service_suffix": "monitor_password"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "admin_password",
+          "parts": 1,
+          "service_suffix": "admin_password"
+        },
+        {
+          "bytes": 32,
+          "chunk_size": 3600,
+          "encoding": "literal",
+          "name": "bridge_password",
+          "parts": 1,
+          "service_suffix": "bridge_password"
         }
       ],
       "history": [
@@ -400,17 +432,21 @@
         {
           "bytes": 1928,
           "mtime": "2026-09-28 11:08"
+        },
+        {
+          "bytes": 1926,
+          "mtime": "2026-11-02 16:50"
         }
       ],
-      "mtime": "2026-11-02 16:50",
-      "parse": "KEY=VALUE",
+      "mtime": "2026-11-15 23:49",
+      "parse": "TOML",
       "parts": 1,
-      "payload_bytes": 2568,
+      "payload_bytes": 2572,
       "policy": "secrets",
       "service": "keys/ecas/mqtt.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     },
     "ecas/postgres.toml": {
       "bytes": 560,
@@ -433,7 +469,7 @@
       "service": "keys/ecas/postgres.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     },
     "ecas/ubuntu-test.toml": {
       "bytes": 1470,
@@ -478,7 +514,7 @@
       "service": "keys/ecas/ubuntu-test.toml",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     },
     "ecas/web.toml": {
       "bytes": 926,
@@ -501,7 +537,7 @@
       "service": "keys/ecas/web.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     },
     "ssh/ssh.toml": {
       "bytes": 185,
@@ -540,7 +576,7 @@
       "service": "keys/ssh/ssh.toml",
       "skipped": [],
       "trailing_newline": true,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     },
     "stripe/stripe_backup_code.txt": {
       "bytes": 219,
@@ -563,7 +599,7 @@
       "service": "keys/stripe/stripe_backup_code.txt",
       "skipped": [],
       "trailing_newline": false,
-      "updated": "2026-11-03 10:36"
+      "updated": "2026-11-17 19:43"
     }
   },
   "note": "/Volumes/keys ⇄ macOS 钥匙串 镜像清单（先生 2026-09-27 令）。只记服务名/编码/字节/mtime，不记值、不记值的摘要。",
