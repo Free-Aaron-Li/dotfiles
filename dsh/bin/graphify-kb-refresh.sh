@@ -230,6 +230,17 @@ build_index() {
     fail "knowledge.jsonl 生成失败：${out}"
   fi
   log "index: ${out}"
+
+  # The graph page draws precomputed coordinates: 7,278 points of an in-browser
+  # force simulation would stall the UI, so the layout runs here once per build.
+  out="$("${NODE_BIN}" "${PLUGIN_DIR}/scripts/build-knowledge-layout.mjs" "${GRAPH_DIR}" 2>&1)"
+  status=$?
+  printf '%s\n' "${out}" >>"${LOG}"
+  if [ "${status}" -ne 0 ]; then
+    log "WARN: 布局坐标生成失败（图谱页会退回无坐标视图）：${out}"
+    return 0
+  fi
+  log "layout: ${out}"
 }
 
 case "${MODE}" in
