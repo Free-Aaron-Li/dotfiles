@@ -6,15 +6,21 @@
 # graphify has not cached yet (per-file semantic results are cached, so a refresh
 # after a few edited notes is cheap). Three steps, in order:
 #
-#   1. sync   hardlink the source trees into the corpus (no copies, no drift)
-#   2. build  graphify over the corpus, then cluster (labels the domains)
-#   3. index  flatten graph.json into the JSONL the page reads
+#   1. sync    hardlink the source trees into the corpus (no copies, no drift)
+#   2. build   graphify over the corpus, then cluster (names the domains)
+#   3. labels  give every new domain a Chinese name (member labels only, never text)
+#   4. index   flatten graph.json into the JSONL the page reads
+#
+# The corpus spans technical docs, skills and ops scripts AND 先生's personal
+# notes (docs/life, docs/personal, ~/doc/obsidian) — 2026-11-17 先生 approved
+# sending those notes to the DeepSeek backend for semantic extraction.
 #
 # Usage:
 #   graphify-kb-refresh.sh                sync + build + index (the usual run)
 #   graphify-kb-refresh.sh --sync-only    refresh the hardlinks only
 #   graphify-kb-refresh.sh --index-only   rebuild knowledge.jsonl from graph.json
 #   graphify-kb-refresh.sh --build-only   build without re-syncing the corpus
+#   graphify-kb-refresh.sh --label-only   re-derive Chinese domain names only
 #   graphify-kb-refresh.sh --check        report staleness, change nothing
 #   graphify-kb-refresh.sh --quiet        no notifications on success
 #
@@ -39,6 +45,7 @@ for arg in "$@"; do
   case "${arg}" in
     --sync-only) MODE="sync" ;;
     --build-only) MODE="build" ;;
+    --label-only) MODE="label" ;;
     --index-only) MODE="index" ;;
     --check) MODE="check" ;;
     --quiet) QUIET=1 ;;
@@ -115,6 +122,9 @@ TREES = [
     ('env/docs/harness', 'docs/harness', {'.md'}),
     ('env/docs/general', 'docs/general', {'.md'}),
     ('env/docs/learning', 'docs/learning', {'.md'}),
+    ('env/docs/life', 'life', {'.md'}),
+    ('env/docs/personal', 'personal', {'.md'}),
+    ('doc/obsidian', 'obsidian', {'.md'}),
     ('.agents/skills', 'skills', {'.md'}),
     ('.files/dsh/bin', 'ops', {'.sh', '.py'}),
     ('.dsh/profiles/web', 'dsh-config', {'.yml', '.yaml'}),
@@ -177,7 +187,28 @@ build_graph() {
   fi
 }
 
-# ---- 3. index -------------------------------------------------------------
+# ---- 3. labels ------------------------------------------------------------
+# graphify names communities in English; the panel is read in Chinese, so the
+# names are re-derived from member labels (never document text) and cached in
+# graphify-out/knowledge-labels-zh.json. Only domains without a name are sent.
+label_domains() {
+  local key out status
+  key="$(security find-generic-password -s "${KEYCHAIN_SERVICE}" -w 2>/dev/null)"
+  if [ -z "${key}" ]; then
+    log "WARN: 取不到 DEEPSEEK_API_KEY，跳过中文域名"
+    return 0
+  fi
+  out="$(DEEPSEEK_API_KEY="${key}" "${NODE_BIN}" "${PLUGIN_DIR}/scripts/label-knowledge-zh.mjs" "${GRAPH_DIR}" 2>&1)"
+  status=$?
+  printf '%s\n' "${out}" >>"${LOG}"
+  if [ "${status}" -ne 0 ]; then
+    log "WARN: 中文域名生成失败（保留 graphify 的英文名）"
+    return 0
+  fi
+  log "labels: $(printf '%s' "${out}" | grep -E 'zh labels:' | tail -1)"
+}
+
+# ---- 4. index -------------------------------------------------------------
 build_index() {
   [ -x "${NODE_BIN}" ] || fail "找不到 node"
   local out
@@ -193,8 +224,9 @@ build_index() {
 case "${MODE}" in
   sync) sync_corpus ;;
   build) build_graph ;;
+  label) label_domains ;;
   index) build_index ;;
-  all) sync_corpus; build_graph; build_index ;;
+  all) sync_corpus; build_graph; label_domains; build_index ;;
 esac
 
 summary="$("${NODE_BIN}" -e '
@@ -206,6 +238,6 @@ try {
 } catch (cause) { console.log("索引不可读"); }
 ' "${INDEX_FILE}" 2>/dev/null)"
 log "done: ${summary}"
-if [ "${MODE}" = "all" ] || [ "${MODE}" = "build" ]; then
+if [ "${MODE}" = "all" ] || [ "${MODE}" = "build" ] || [ "${MODE}" = "label" ]; then
   notify info "Graphify 知识库已更新" "${summary}"
 fi
