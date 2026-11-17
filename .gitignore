@@ -41,3 +41,5 @@ target/
 *.orig
 *.rej
 *.old
+# 归档区（2026-11-17 起 *.bak 统一归集到这里，见 README「维护约定」）
+.attic/

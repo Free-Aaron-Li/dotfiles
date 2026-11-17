@@ -1,6 +1,18 @@
 #!/bin/bash
-# net-guard.sh — 断网分层探测 + 分级自愈（2026-11-15 v2 重写）
+# net-guard.sh — 断网分层探测 + 分级自愈（2026-11-17 v4）
 # 由 com.user.net-guard（StartInterval=60）经 lib/job-run.sh --quiet 拉起。
+# 使用说明（人看的）：~/env/docs/dsh/network/网络掉线排查与恢复.md
+#
+# v4（2026-11-17）新增——修掉的是「视角错误」，不是某个 bug：
+#  ① 探针全是 BSD socket（ping/nc/curl/dig），而 App 走 CFNetwork→NECP。系统判「无互联网路径」时
+#     App 请求根本没发出去，curl 却照样通 ⇒ 旧版对本次故障 100% 盲区。新增 probe_app() 用
+#     /usr/bin/nscurl 走与 App 同一条 NECP 路径，作为第 10 项判据（失败隔 2 s 重试一次才判死）。
+#  ② 新增 appnet 类（APP_NET_OK=0 且 DIR_OK=1）：只重建网络栈（root 阶梯），不动 Clash。
+#  ③ probe_gw 改三拍确认，修掉单发 ICMP 偶发丢包造成的 gw=0 误报（曾连续误判「局域网问题」）。
+#  ④ GW_OK=0 但 IP_OK=1 时不再直接 exit 0（旧版据此从不动手），继续分级。
+#  ⑤ 新增加 heal_root_ladder()：sudo -n 调 /usr/local/libexec/net-heal.sh {2,3,4,5} 逐级自愈，
+#     每级复检，日志写「root 阶梯第 N 级恢复」——下次复发看这一行即可定位病灶层。
+#     免重启恢复阶梯的源码在 ~/.files/dsh/bin/net-heal.sh，部署用 net-heal-install.sh。
 #
 # v1（2026-11-12）的三个致命缺陷，本版修掉：
 #  ① 锁 bug：v1 用 `trap 'rmdir "$LOCK"'` 清理锁，但锁目录里有 pid 文件 ⇒ rmdir 必失败
@@ -72,10 +84,15 @@ mi_patch() { curl -s -m 6 -X PATCH --unix-socket "$SOCK" -H 'Content-Type: appli
 mi_put()  { curl -s -m 6 -X PUT --unix-socket "$SOCK" -H 'Content-Type: application/json' -d "$2" "http://localhost$1" 2>/dev/null; }
 
 tun_dev() { ifconfig 2>/dev/null | awk '/^utun/{d=$1; sub(":","",d)} /inet 198\.18\.0\.1 /{print d; exit}'; }
-probe_gw() {
+probe_gw() {  # 三拍确认：单发 ICMP 会误报（2026-11 两次误判「局域网问题」的元凶）
   GW=$(route -n get default 2>/dev/null | awk '/gateway:/{print $2; exit}')
   [ -n "${GW:-}" ] || return 1
-  ping -c 1 -W 800 -t 2 "$GW" >/dev/null 2>&1
+  local i
+  for i in 1 2 3; do
+    ping -c 1 -W 900 -t 2 "$GW" >/dev/null 2>&1 && return 0
+    sleep 0.4
+  done
+  return 1
 }
 probe_ip() {
   nc -z -G 2 -w 2 223.5.5.5 443 >/dev/null 2>&1 && return 0
@@ -118,7 +135,22 @@ probe_tunroute() {  # 内核路由是否真的走 TUN：enable_tun_mode=true 不
   ifc="$(printf '%s\n' "$line" | awk '/interface:/{print $2}')"
   dev="$(tun_dev)"
   [ "$gw" = "198.18.0.1" ] && return 0
-  [ -n "$dev" ] && [ "$ifc" = "$dev" ] && return 0
+}
+
+# ★ App 视角探针：CFNetwork/NSURLSession，与 Safari/iTunes/微信 走同一条 NECP 路径判定。
+#   curl/ping/nc/dig 全部绕开 NECP ⇒ 只测它们必然漏掉「App 全死、curl 还通」这种故障。
+probe_app() {
+  local out i
+  APP_NET_ERR=""
+  for i in 1 2; do
+    out=$(timeout 8 /usr/bin/nscurl https://captive.apple.com/hotspot-detect.html 2>&1)
+    case "$out" in
+      *Success*) APP_NET_ERR=""; return 0 ;;
+    esac
+    APP_NET_ERR=$(printf '%s' "$out" | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-110)
+    [ -n "$APP_NET_ERR" ] || APP_NET_ERR="nscurl 无输出/超时"
+    [ "$i" = 1 ] && sleep 2   # 单次抖动（TLS 偶发）不算故障，2 秒后重试一次
+  done
   return 1
 }
 
@@ -151,7 +183,7 @@ kick_conns() { curl -s -m 6 -X DELETE --unix-socket "$SOCK" http://localhost/con
 
 # ---------- 健康评估 ----------
 evaluate() {
-  GW_OK=0; IP_OK=0; DNS_OK=0; DNSR_OK=0; DIR_OK=0; PRX_OK=0; PORT_OK=0; APP_OK=0; TUN_OK=0; TRT_OK=0
+  GW_OK=0; IP_OK=0; DNS_OK=0; DNSR_OK=0; DIR_OK=0; PRX_OK=0; PORT_OK=0; APP_OK=0; TUN_OK=0; TRT_OK=0; APP_NET_OK=0
   probe_gw && GW_OK=1
   probe_ip && IP_OK=1
   probe_dns && DNS_OK=1
@@ -162,14 +194,22 @@ evaluate() {
   app_alive && APP_OK=1
   tun_enabled && TUN_OK=1
   probe_tunroute && TRT_OK=1
+  probe_app && APP_NET_OK=1
 }
 status_line() {
-  printf 'gw=%s(%s) ip=%s dns=%s dns_real=%s direct=%s proxy=%s port7897=%s app=%s tun=%s tun_route=%s\n' \
+  printf 'gw=%s(%s) ip=%s dns=%s dns_real=%s direct=%s proxy=%s port7897=%s app=%s tun=%s tun_route=%s app_net=%s\n' \
     "$GW_OK" "${GW:-none}" "$IP_OK" "$DNS_OK" "$DNSR_OK" "$DIR_OK" "$PRX_OK" "$PORT_OK" \
     "$( [ "$APP_OK" = 1 ] && echo up || echo down )" "$( [ "$TUN_OK" = 1 ] && echo on || echo off )" \
-    "$( [ "$TRT_OK" = 1 ] && echo on || echo OFF )"
+    "$( [ "$TRT_OK" = 1 ] && echo on || echo OFF )" "$( [ "$APP_NET_OK" = 1 ] && echo ok || echo DEAD )"
 }
-healthy() { [ "$GW_OK$IP_OK$DNS_OK$DIR_OK$PRX_OK$PORT_OK$APP_OK$TUN_OK$TRT_OK" = 111111111 ]; }
+healthy() { [ "$GW_OK$IP_OK$DNS_OK$DIR_OK$PRX_OK$PORT_OK$APP_OK$TUN_OK$TRT_OK$APP_NET_OK" = 1111111111 ]; }
+classify() {  # 分级：App 视角优先 —— curl 绕开 NECP，只有它能看见「App 全死」的真实故障
+  if   [ "$APP_NET_OK" = 0 ] && [ "$DIR_OK" = 1 ]; then CLASS=appnet
+  elif [ "$DIR_OK" = 0 ] && [ "$GW_OK" = 0 ] && [ "$IP_OK" = 0 ]; then CLASS=lan
+  elif [ "$DIR_OK" = 0 ]; then CLASS=dead
+  elif [ "$PRX_OK" = 0 ]; then CLASS=relay
+  else CLASS=tun; fi
+}
 
 # ---------- 取证 ----------
 capture() {
@@ -191,6 +231,13 @@ capture() {
     echo "-- curl timings --"
     curl -s -m 8 -o /dev/null -w 'direct=%{http_code} t=%{time_total}\n' http://captive.apple.com/hotspot-detect.html 2>/dev/null
     curl -s -m 8 -o /dev/null -w 'proxy =%{http_code} t=%{time_total}\n' -x "http://$MIXED" https://api.telegram.org 2>/dev/null
+    echo "-- app view (nscurl/CFNetwork/NECP) --"; printf 'app_net=%s err=%s\n' "$APP_NET_OK" "${APP_NET_ERR:-}"
+    timeout 8 nscurl https://captive.apple.com/hotspot-detect.html 2>&1 | head -4
+    echo "-- content filter sessions (3m) --"
+    log show --style compact --last 3m --predicate 'process == "nesessionmanager" AND (eventMessage CONTAINS "NESMFilterSessionState" OR eventMessage CONTAINS "Failed to register" OR eventMessage CONTAINS "flow-divert")' 2>/dev/null | tail -10
+    echo "-- system extensions state --"; systemextensionsctl list 2>/dev/null | grep -E 'kaspersky|littlesnitch|xiaomi'
+    echo "-- system proxy --"; scutil --proxy 2>/dev/null | grep -E 'Enable'
+    echo "-- wifi power/ssid --"; networksetup -getairportpower en0 2>/dev/null; networksetup -getairportnetwork en0 2>/dev/null
     echo "-- proxy delay (master) --"; echo "$(master_now) → $(proxy_delay "$(master_now)")ms"
     echo "-- connections --"; mi /connections | python3 -c 'import sys,json;d=json.load(sys.stdin);print("count",len(d.get("connections") or []))' 2>/dev/null
     echo "-- mihomo configs(tun) --"; mi /configs | python3 -c 'import sys,json;d=json.load(sys.stdin);print(json.dumps(d.get("tun"),ensure_ascii=False))' 2>/dev/null
@@ -201,11 +248,50 @@ capture() {
 }
 
 # ---------- 自愈 ----------
-wait_recover() {  # wait_recover <secs>
+wait_recover() {  # wait_recover <secs> — 复检必须包含 App 视角，否则「curl 通」会骗过自愈
   local i
   for i in $(seq 1 "${1:-20}"); do
     sleep 1
-    probe_port && probe_direct && probe_tunroute && return 0
+    probe_port && probe_direct && probe_app && probe_tunroute && return 0
+  done
+  return 1
+}
+
+# ---------- root 阶梯（免重启；经 sudo -n 调固定脚本，权限面只有那 5 个动作）----------
+ROOT_HEAL=/usr/local/libexec/net-heal.sh
+root_rung_desc() {
+  case "$1" in
+    0) echo "空动作（探测授权）" ;;
+    1) echo "刷新 DNS 缓存 / 重启 mDNSResponder" ;;
+    2) echo "向 DHCP 续租（重建 en0 配置）" ;;
+    3) echo "重启网络扩展会话 nesessionmanager（LS/卡巴 IDS/应用防火墙 都挂它下面）" ;;
+    4) echo "网络服务停用→启用（=系统设置里那个开关）" ;;
+    5) echo "en0 down→up + 续租" ;;
+    *) echo "未知级别" ;;
+  esac
+}
+root_heal() {  # root_heal <rung>
+  [ -x "$ROOT_HEAL" ] || { log "root 阶梯：$ROOT_HEAL 不存在，跳过"; return 1; }
+  sudo -n /bin/bash "$ROOT_HEAL" "$1" >/dev/null 2>&1 || return 1
+  return 0
+}
+heal_root_ladder() {
+  local r
+  if ! root_heal 0; then
+    log "root 阶梯：sudo -n 不可用（sudoers 未装或未授权），只能停在用户级"
+    return 1
+  fi
+  for r in 2 3 4 5; do
+    log "自愈[root-$r]：$(root_rung_desc "$r")"
+    root_heal "$r" || { log "自愈[root-$r]：执行失败，跳过"; continue; }
+    sleep 5
+    evaluate
+    if [ "$APP_NET_OK" = 1 ] && [ "$DIR_OK" = 1 ]; then
+      log "自愈成功：root 阶梯第 $r 级（$(root_rung_desc "$r")）恢复"
+      RUNG_WIN="$r"
+      return 0
+    fi
+    log "自愈[root-$r]：未恢复（$(status_line)）"
   done
   return 1
 }
@@ -264,26 +350,45 @@ maybe_heal() {  # 防抖：240s 内只自愈一次，避免 60s 一拍反复重�
   heal "$1"
 }
 manual_steps() {
-  local t; t=$(tun_dev)
-  printf 'sudo ifconfig %s destroy；sudo networksetup -setdnsservers Wi-Fi empty；dscacheutil -flushcache && killall -HUP mDNSResponder' "${t:-utun1024}"
+  printf '① sudo /bin/bash /usr/local/libexec/net-heal.sh 3（重启网络扩展会话）；② sudo /bin/bash /usr/local/libexec/net-heal.sh 4（网络服务停用→启用）；③ 仍不行再重启；备选 sudo /bin/bash /usr/local/libexec/net-heal.sh 5（en0 down/up）'
 }
-heal() {  # heal <class>
-  local class="${1:-relay}" step
+heal() {  # heal <class>   class ∈ relay | tun | appnet | dead
+  local class="${1:-relay}"
   if [ "$DRYRUN" = 1 ]; then log "DRYRUN：本应执行 $class 类自愈阶梯"; return 1; fi
-  notif warn "断网自愈中" "检测到${class}类断网（进程/端口仍在），开始自动修复" \
-    --component net-guard --persona anna --cause "Clash Verge ${class} 路径失效" \
-    --advice "自愈失败会再告警并给手动步骤"
-  if [ "$class" = relay ]; then
-    heal_relay && { notif info "网络已恢复" "代理通道已自动恢复（未重启 App）" --component net-guard --persona anna; return 0; }
-    heal_tun   && { notif info "网络已恢复" "重建 TUN 后恢复" --component net-guard --persona anna; return 0; }
-  else
-    heal_tun   && { notif info "网络已恢复" "重建 TUN 后恢复" --component net-guard --persona anna; return 0; }
-  fi
-  heal_app  && { notif info "网络已恢复" "重启 Clash Verge 后恢复" --component net-guard --persona anna; return 0; }
-  heal_wifi && { notif info "网络已恢复" "Wi-Fi 重连后恢复" --component net-guard --persona anna; return 0; }
+  RUNG_WIN=""
+  case "$class" in
+    appnet)
+      # 过去两轮完全漏掉的形态：App/NECP 路径坏了，curl 还能走 ⇒ 只需重建网络栈，不必动 Clash
+      notif warn "App 层断网（curl 仍通）" "nscurl 失败但 curl 正常：系统网络栈（NECP）失效，与 Safari 同一条路" \
+        --component net-guard --persona anna --cause "唤醒后网络扩展会话/路径状态残留（App 全死、探针全绿）" \
+        --advice "按阶梯重启网络扩展会话，不重启 Mac"
+      heal_root_ladder && { notif info "网络已恢复" "root 阶梯第 ${RUNG_WIN} 级（$(root_rung_desc "$RUNG_WIN")）恢复" --component net-guard --persona anna; return 0; }
+      heal_app && { evaluate; [ "$APP_NET_OK" = 1 ] && { notif info "网络已恢复" "重启 Clash Verge 后 App 层恢复" --component net-guard --persona anna; return 0; }; }
+      ;;
+    dead)
+      notif warn "整链断网（网关/直连/App 全不通）" "开始按阶梯恢复，无需重启" \
+        --component net-guard --persona anna --cause "唤醒后链路或网络栈未重建" --advice "自动阶梯会逐级尝试并记录哪级有效"
+      heal_tun && { notif info "网络已恢复" "重建 TUN 后恢复" --component net-guard --persona anna; return 0; }
+      heal_root_ladder && { notif info "网络已恢复" "root 阶梯第 ${RUNG_WIN} 级（$(root_rung_desc "$RUNG_WIN")）恢复" --component net-guard --persona anna; return 0; }
+      heal_app && { notif info "网络已恢复" "重启 Clash Verge 后恢复" --component net-guard --persona anna; return 0; }
+      heal_wifi && { notif info "网络已恢复" "Wi-Fi 重连后恢复" --component net-guard --persona anna; return 0; }
+      ;;
+    *)
+      notif warn "断网自愈中" "检测到${class}类断网（进程/端口仍在），开始自动修复" \
+        --component net-guard --persona anna --cause "Clash Verge ${class} 路径失效" \
+        --advice "自愈失败会再告警并给手动步骤"
+      if [ "$class" = relay ]; then
+        heal_relay && { notif info "网络已恢复" "代理通道已自动恢复（未重启 App）" --component net-guard --persona anna; return 0; }
+      fi
+      heal_tun   && { notif info "网络已恢复" "重建 TUN 后恢复" --component net-guard --persona anna; return 0; }
+      heal_root_ladder && { notif info "网络已恢复" "root 阶梯第 ${RUNG_WIN} 级（$(root_rung_desc "$RUNG_WIN")）恢复" --component net-guard --persona anna; return 0; }
+      heal_app   && { notif info "网络已恢复" "重启 Clash Verge 后恢复" --component net-guard --persona anna; return 0; }
+      heal_wifi  && { notif info "网络已恢复" "Wi-Fi 重连后恢复" --component net-guard --persona anna; return 0; }
+      ;;
+  esac
   evaluate
-  notif alert "断网自愈失败：需要手动处理" "自动阶梯（踢连接→切组→重建TUN→重启Verge→Wi-Fi重连）全部未恢复" \
-    --component net-guard --persona kagemusha --cause "TUN/路由/DNS 残留或节点全部不可用" \
+  notif alert "断网自愈失败：需要手动处理" "阶梯（踢连接→重建TUN→重启网络扩展会话→重启Verge→Wi-Fi重连）全部未恢复：$(status_line)" \
+    --component net-guard --persona kagemusha --cause "链路/网络栈残留，需人工介入" \
     --steps "$(manual_steps)" --sticky
   return 1
 }
@@ -308,11 +413,12 @@ case "$MODE" in
     capture; exit 0;;
   --heal)
     capture >/dev/null 2>&1
-    if [ "$GW_OK" = 0 ]; then log "--heal：网关不通，拒绝对 Clash 动手"; exit 1; fi
-    if [ "$DIR_OK" = 1 ] && [ "$PRX_OK" = 0 ]; then heal relay
-    elif [ "$DIR_OK" = 0 ]; then heal tun
-    else log "--heal：各项正常，无需处理"; exit 0; fi
-    exit $?;;
+    classify
+    if [ "$CLASS" = lan ]; then log "--heal：网关与公网 IP 均不可达，拒绝对本机网络栈动手"; exit 1; fi
+    if [ "$CLASS" = appnet ] || [ "$CLASS" = dead ] || [ "$CLASS" = relay ] || [ "$CLASS" = tun ]; then
+      heal "$CLASS"; exit $?
+    fi
+    log "--heal：各项正常，无需处理"; exit 0;;
 esac
 
 # 健康 → 清标记退出
@@ -321,21 +427,25 @@ if healthy; then
   exit 0
 fi
 log "不健康：$(status_line)$( [ "$WAKE" = 1 ] && echo " wake_gap=${GAP}s" )"
+classify
 
-# 不是本脚本的活
-if [ "$TUN_OK" = 0 ]; then log "TUN 未启用，跳过"; exit 0; fi
-if [ "$APP_OK" = 0 ]; then log "Clash Verge 未运行，交给 clash-watch"; exit 0; fi
-
-# 局域网问题不动 Clash
-if [ "$GW_OK" = 0 ]; then
-  log "网关不可达（gw=${GW:-none}）→ 局域网问题"
-  throttle_ok lan 600 && notif alert "本机网络中断：网关不可达" "默认网关 ${GW:-未知} ping 不通，不是 Clash 的问题" \
-    --component net-guard --persona anna --advice "检查 Wi-Fi/网线、路由器"
+# 真·局域网/ISP 断：网关与公网 IP 都不通，本机网络栈再重建也没用
+if [ "$CLASS" = lan ]; then
+  log "网关与公网 IP 均不可达（gw=${GW:-none}）→ 局域网/ISP 问题，不动本机网络栈"
+  throttle_ok lan 600 && notif alert "本机网络中断：网关不可达" "默认网关 ${GW:-未知} 与公网 IP 均不可达，不是 Clash/网络栈的问题" \
+    --component net-guard --persona anna --advice "检查 Wi-Fi/网线、路由器、上游"
   exit 0
 fi
+# 网关 ICMP 不通但公网 IP 可达 = ICMP 被过滤的误报（旧版曾据此误判「局域网问题」而完全不动手）
+[ "$GW_OK" = 0 ] && log "网关 ICMP 不通但公网 IP 可达（ip=${IP_OK}）→ 判为误报，继续按应用层分级"
 
-if [ "$DIR_OK" = 1 ] && [ "$PRX_OK" = 0 ]; then CLASS=relay; else CLASS=tun; fi
-log "判定 $CLASS 类断网（直连=${DIR_OK} 代理=${PRX_OK} dns=${DNS_OK}）"
+# 不是本脚本的活（appnet 例外：Clash 关着也照样可能 App 层死）
+if [ "$CLASS" != appnet ]; then
+  if [ "$TUN_OK" = 0 ]; then log "TUN 未启用，跳过"; exit 0; fi
+  if [ "$APP_OK" = 0 ]; then log "Clash Verge 未运行，交给 clash-watch"; exit 0; fi
+fi
+
+log "判定 $CLASS 类断网（$(status_line)）$( [ -n "${APP_NET_ERR:-}" ] && echo " app_err=${APP_NET_ERR}" )"
 
 # 唤醒后或长期未跑：单拍即修复（故障高度集中在睡醒后 0~40s）
 if [ "$WAKE" = 1 ]; then
@@ -355,7 +465,8 @@ log "一次判定，15s 后复核"
 sleep 15
 evaluate
 if healthy; then log "复核已恢复，撤销判定"; rm -f "$BAD"; exit 0; fi
-if [ "$DIR_OK" = 1 ] && [ "$PRX_OK" = 0 ]; then CLASS=relay; else CLASS=tun; fi
+classify
+if [ "$CLASS" = lan ]; then log "复核后判为局域网断（$(status_line)）→ 只告警不动手"; rm -f "$BAD"; exit 0; fi
 log "复核仍不健康 → 取证并自愈（$CLASS）"
 capture >/dev/null 2>&1
 maybe_heal "$CLASS"; rm -f "$BAD"; exit $?

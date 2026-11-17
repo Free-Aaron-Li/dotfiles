@@ -9,7 +9,7 @@
 ```
 ~/.files/dsh/
 ├── README.md            ← 本文件（统一规划与索引）
-├── bin/                 ← 全部可执行脚本（真实文件，共 9 个）
+├── bin/                 ← 全部可执行脚本（真实文件，共 60 个；按域速查见 ~/.files/README.md）
 │   ├── dsh-web.sh                 dsh web 启动包装（launchd 托管 + 启动前自动升级）
 │   ├── dsh-web-migrate.sh         nohup → launchd 一键迁移脚本
 │   ├── dsh-plugin-updater.sh      插件更新管线（dp-update；--check/--auto）
@@ -19,10 +19,14 @@
 │   ├── daily-routine-check.sh     每日例行检查（11:30/21:00）
 │   ├── mole-maintain.sh           mole 系统维护（清理/优化/健康）
 │   └── easytier-autostart-install.sh  easytier LaunchDaemon 自启安装
-└── plists/              ← launchd 配置模板（git 化副本，共 8 个）
+└── plists/              ← launchd 配置模板（git 化副本，共 15 个；其中 4 份与安装态不一致、5 份已退役，见 2026-11-17 清点）
 ```
 
 ## 软链接约定
+
+> ⚠️ **索引以 `~/.files/README.md` 为准（2026-11-17 建立）**：本文件只讲「软链 + launchd」这一层结构，
+> 完整目录地图、`bin/` 60 个脚本的按域速查、网络故障速查、维护约定都在上层 README。
+> 本文件 2026-11-17 前写的是「bin/ 9 个、plists/ 8 个」，实际 60 / 15 —— 已更正，找脚本别按旧表。
 
 **真实文件一律放 `~/.files/dsh/bin/`，对外暴露用软链接**：
 
