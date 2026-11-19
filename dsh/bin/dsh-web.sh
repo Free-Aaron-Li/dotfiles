@@ -64,7 +64,20 @@ PYX
       UP)
         log "发现新版: ${CURRENT} -> ${REMOTE}（tag=${TAG}），自动升级..."
         mkdir -p "$HOME/.npm-upgrade-cache"
-        if npm install -g "@deepseek-ai/dsh@$REMOTE" --cache "$HOME/.npm-upgrade-cache" >> "$LOG" 2>&1; then
+        # 2026-11-19（11-02 同型复发，先生令修）：npm 全局安装的顺序是「先摘 bin 软链、再解包、
+        # 最后接回」。dp-stop 的 SIGTERM 若落在这中间，就留下半装态（/opt/homebrew/bin/dsh 消失），
+        # 而末尾那行「升级后再验一次」与本脚本一起被杀，永远跑不到。故在安装段挂信号兜底：
+        # 中断即先自愈、再 exit 75，绝不让脚本继续 exec 出不受 launchd 监管的孤儿宿主。
+        _upgrade_interrupted() {
+            log "WARN 升级被中断（收到 TERM/INT），先自愈 dsh 二进制再退出"
+            [ -x "$PREFLIGHT" ] && /bin/bash "$PREFLIGHT" >> "$LOG" 2>&1
+            exit 75
+        }
+        trap '_upgrade_interrupted' INT TERM
+        npm install -g "@deepseek-ai/dsh@$REMOTE" --cache "$HOME/.npm-upgrade-cache" >> "$LOG" 2>&1
+        NPM_RC=$?
+        trap - INT TERM
+        if [ "$NPM_RC" -eq 0 ]; then
             log "升级成功 -> $REMOTE"
             bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "DSH 本体已自动升级" "${CURRENT} → ${REMOTE}（tag=${TAG}）；本次启动即使用新版本" --component dsh-core --persona anna --cause "launchd 启动前检测到远端更新（semver 只升不降）" --advice "如需回退：npm install -g @deepseek-ai/dsh@${CURRENT}" >/dev/null 2>&1 || true
             local PATCH="/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/client.js"
@@ -74,7 +87,7 @@ PYX
                 grep -q 'createApiClient?\.()' "$PATCH" && log "remote-web-ui 补丁已重打" || log "WARN 补丁重打失败，需人工处理"
             fi
         else
-            log "WARN 自动升级失败，继续用当前版本启动"
+            log "WARN 自动升级失败（rc=${NPM_RC}），继续用当前版本启动"
         fi ;;
       DOWN) log "版本检查: 当前 $CURRENT 高于 ${TAG}（${REMOTE}）→ 保持不回退（2026-09-25 修复降级陷阱）" ;;
       *)    log "版本检查: 当前 $CURRENT / $TAG=${REMOTE}（无需升级）" ;;
@@ -115,6 +128,8 @@ ensure_dsh_bin || exit 78
 
 log "=== dsh web 启动 ==="
 auto_upgrade
-# 升级会替换整个包目录（npm 先摘 bin 软链再接回），中途被打断就回到半装态 ⇒ 升级后再验一次
+# 升级会替换整个包目录（npm 先摘 bin 软链再接回），中途被打断就回到半装态 ⇒ 升级后再验一次。
+# 注意（2026-11-19）：本行只在脚本活着时有效；被 dp-stop 的 SIGTERM 杀掉时由 auto_upgrade 内的
+# trap 兜底自愈，命令行侧再由 lib/dsh-keywrap.sh 自愈一次。
 ensure_dsh_bin || exit 78
 exec /opt/homebrew/bin/dsh web --no-open >> "$LOG" 2>&1

@@ -1,0 +1,42 @@
+# 回滚：dsh-cli-orphan-heal-20261119
+
+本补丁只改两个脚本文件 + 新增一个回归测试，**不碰任何 launchd 起停语义**
+（`com.user.dsh-web` 的 kickstart/bootout、plist 的 `RunAtLoad`/`KeepAlive` 均未动）。
+
+## 一键回滚（恢复补丁前的原始文件）
+
+原文件已随补丁归档在本目录：`dsh-web.sh.orig`、`dsh-keywrap.sh.orig`。
+
+```bash
+cp ~/.files/dsh/patches/dsh-cli-orphan-heal-20261119/dsh-web.sh.orig \
+   ~/.files/dsh/bin/dsh-web.sh
+chmod 755 ~/.files/dsh/bin/dsh-web.sh
+
+cp ~/.files/dsh/patches/dsh-cli-orphan-heal-20261119/dsh-keywrap.sh.orig \
+   ~/.files/dsh/bin/lib/dsh-keywrap.sh
+chmod 700 ~/.files/dsh/bin/lib/dsh-keywrap.sh
+
+# 新增的测试可留可删（它只读，不影响运行）
+# rm -f ~/.files/dsh/tests/dsh-cli-heal-test.sh
+```
+
+校验：
+
+```bash
+bash -n ~/.files/dsh/bin/dsh-web.sh && bash -n ~/.files/dsh/bin/lib/dsh-keywrap.sh && echo OK
+diff ~/.files/dsh/bin/dsh-web.sh \
+     ~/.files/dsh/patches/dsh-cli-orphan-heal-20261119/dsh-web.sh.orig && echo "已回到补丁前"
+```
+
+## 回滚后仍需注意
+
+回滚**不会**恢复任何运行时状态——它只是把脚本文本还原。真正要恢复到「11-19 故障前」
+不需要额外动作：`/opt/homebrew/bin/dsh` 已于 2026-11-19 19:04 由
+`npm install -g @deepseek-ai/dsh` 重建，当前 CLI 可用。
+
+## 只回滚一半的风险
+
+- 只回滚 `dsh-web.sh`、保留 `dsh-keywrap.sh`：无害（keywrap 自愈是纯增强，自愈不了就 exit 78 并给指导）。
+- 只回滚 `dsh-keywrap.sh`、保留 `dsh-web.sh`：下一次「升级途中被 dp-stop 打断」时，
+  launchd 侧仍会自愈，但**手工命令行**又会退回裸 `No such file or directory`——即 11-19 的观感。
+  建议两者一起回滚或一起保留。
