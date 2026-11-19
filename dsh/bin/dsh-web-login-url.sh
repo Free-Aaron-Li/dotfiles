@@ -10,7 +10,9 @@
 #
 # 用法：
 #   dsh-web-login-url.sh                        自动找日志并实测，打印可用登录 URL（本机 + LAN）
-#   dsh-web-login-url.sh --open                 找到后立刻用默认浏览器打开（完成首次登录）
+#   dsh-web-login-url.sh --open                 找到并**实测可用**后再用默认浏览器打开（未验证的拒绝打开）
+#   dsh-web-login-url.sh --open --wait 15       宿主刚起、token 还没落进日志时，最多轮询重扫 15 秒
+#   dsh-web-login-url.sh --force-open           强行打开最新候选（哪怕实测 401，通常只会看到空页）
 #   dsh-web-login-url.sh --container dsh        从 `docker logs dsh` 取（DSH 跑在容器里）
 #   dsh-web-login-url.sh --host 192.168.1.9 --port 3080    重写访问地址（token 不变）
 #   dsh-web-login-url.sh --check                只体检：裸地址/token URL 状态码 + 容器持久化提示
@@ -22,9 +24,10 @@
 set -uo pipefail
 
 CONTAINER=""; HOST_OVERRIDE=""; PORT_OVERRIDE=""; LOG_PATH=""
-DO_OPEN=0; DO_CHECK=0; LAN_ONLY=0
+DO_OPEN=0; DO_CHECK=0; LAN_ONLY=0; FORCE_OPEN=0; WAIT=0
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+# 用法行只取文件顶部的注释块（到 `set -uo pipefail` 为止），加行不用改行号区间
+usage() { awk '/^set -uo pipefail/{exit} NR>1{sub(/^# ?/,""); print}' "$0" | sed '/^$/d'; }
 say()  { printf '%s\n' "$*"; }
 warn() { printf '⚠️  %s\n' "$*" >&2; }
 probe() { curl -s -o /dev/null -m 6 -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
@@ -37,12 +40,18 @@ while [ $# -gt 0 ]; do
     --port)         PORT_OVERRIDE="${2:-}"; shift 2 ;;
     --log)          LOG_PATH="${2:-}"; shift 2 ;;
     --open|-o)      DO_OPEN=1; shift ;;
+    --wait)         WAIT="${2:-}"; [ -n "$WAIT" ] || { echo "缺少秒数" >&2; exit 2; }; shift 2 ;;
+    --force-open)   DO_OPEN=1; FORCE_OPEN=1; shift ;;
     --check)        DO_CHECK=1; shift ;;
     --lan)          LAN_ONLY=1; shift ;;
     -h|--help)      usage; exit 0 ;;
     *) echo "未知参数：$1（--help 看用法）" >&2; exit 2 ;;
   esac
 done
+
+case "$WAIT" in
+  ''|*[!0-9]*) echo "--wait 需要整数秒（如 --wait 15）" >&2; exit 2 ;;
+esac
 
 rewrite_url() {
   url="$1"
@@ -80,6 +89,11 @@ else
 fi
 
 # ── 2. 逐个候选实测（文件按 mtime 新→旧，文件内按最后一条往前）────────────────
+# 2026-11-19 修（先生报「刚 dp-restart 过，dp-open 却说日志里没有它的 token」）：
+#   `dp-start` 是「端口一应答就返回」，而 `dsh web: …?token=…` 那行是在监听成功之后才写进
+#   /tmp/dsh-web.log 的 ⇒ dp-open 紧接着读日志时，最新候选还是上一个（已死）进程的 token，
+#   探活全 401，于是误判「没有可用 URL」。扫描因此包成函数，配 --wait N 轮询重扫等新 token
+#   落盘（几秒），比让人再 dp-restart（换 token + 打断在跑会话）便宜得多。
 chosen=""; chosen_status=""; fallback=""; fallback_status=""; tried=0
 
 emit_candidates() {
@@ -92,28 +106,47 @@ emit_candidates() {
   fi
 }
 
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  case "$line" in
-    *"$(printf '\t')"*) u="${line#*"$(printf '\t')"}" ;;
-    *) u="$line" ;;
-  esac
-  [ -n "$u" ] || continue
-  if [ "$LAN_ONLY" = 1 ]; then is_local "$u" && continue; fi
-  tried=$((tried + 1))
-  st="$(probe "$u")"
-  if [ "$st" = "303" ] || [ "$st" = "200" ]; then chosen="$u"; chosen_status="$st"; break; fi
-  if [ -z "$fallback" ]; then fallback="$u"; fallback_status="$st"; fi
-  [ "$tried" -ge 40 ] && break
-done <<EOF
+scan_once() {
+  chosen=""; chosen_status=""; fallback=""; fallback_status=""; tried=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      *"$(printf '\t')"*) u="${line#*"$(printf '\t')"}" ;;
+      *) u="$line" ;;
+    esac
+    [ -n "$u" ] || continue
+    if [ "$LAN_ONLY" = 1 ]; then is_local "$u" && continue; fi
+    tried=$((tried + 1))
+    st="$(probe "$u")"
+    if [ "$st" = "303" ] || [ "$st" = "200" ]; then chosen="$u"; chosen_status="$st"; break; fi
+    if [ -z "$fallback" ]; then fallback="$u"; fallback_status="$st"; fi
+    [ "$tried" -ge 40 ] && break
+  done <<EOF
 $(emit_candidates)
 EOF
+}
+
+scan_until_verified() {
+  waited=0
+  while :; do
+    scan_once
+    [ -n "$chosen" ] && return 0
+    [ "$WAIT" -le 0 ] && return 0
+    [ "$waited" -ge "$WAIT" ] && return 0
+    [ "$waited" = 0 ] && warn "宿主可能刚起、token 还没落盘：最多再等 ${WAIT} 秒重扫…"
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+scan_until_verified
 
 if [ -z "$chosen" ] && [ -z "$fallback" ]; then
   say "没找到带 token 的登录 URL。自己取的办法："
   say "  • 容器：docker logs <容器名> 2>&1 | grep -oE 'https?://[^ )\"]*token=[A-Za-z0-9._~-]+' | tail -2"
   say "  • 本机：grep -o 'dsh web: .*' /tmp/dsh-web.log | tail -2"
   say "  • 或重跑一次 dsh web（启动时会打印 dsh web: http://…?token=…）"
+  say "  • 刚启动/刚重启宿主的，token 通常晚几秒才落盘：加 --wait 15 再来一次"
   exit 1
 fi
 
@@ -139,6 +172,7 @@ if [ "$verified" = 1 ]; then
   say "可用登录 URL（HTTP $chosen_status 已实测）："
 else
   warn "没能实测出可用 URL（最后一条返回 HTTP ${chosen_status}）——可能宿主刚重启过、日志太旧，或容器内地址从宿主不可达。"
+  say "  · 宿主刚起的话 token 常晚几秒才落进日志：加 --wait 15 重取一次，不要急着重启宿主"
   say "最新候选登录 URL（未验证）："
 fi
 say "  本机：${local_final:-$final}"
@@ -172,6 +206,17 @@ fi
 
 if [ "$DO_OPEN" = 1 ]; then
   target="${local_final:-$final}"
+  # 2026-11-19 修（先生报「dp-start && dp-token 有时打不开网页」）：
+  # 旧实现无条件 open 未验证的候选 ⇒ 打开的是已死进程的 token，浏览器只给一个
+  # authentication required 空页，看起来就是「打不开」。现在未验证一律不打开，除非 --force-open。
+  if [ "$verified" != 1 ] && [ "$FORCE_OPEN" != 1 ]; then
+    warn "拒绝自动打开未验证的 URL —— 它多半只会给你一个 authentication required 空页"
+    say "  · 刚重启过宿主：token 往往晚几秒才落进日志，加 --wait 15 重取（别急着再重启）"
+    say "  · 想强行打开：加 --force-open"
+    say "  · 宿主若是从终端手工起的（cwd 不是 /），它的 token 只在那条终端的滚屏里、永远不进日志 ⇒ 去那个终端取，或改认 launchd 托管那个端口"
+    say "  · 重来一次只会换掉 token，还会打断正在跑的会话"
+    exit 1
+  fi
   if command -v open >/dev/null 2>&1; then open "$target" && say "已用默认浏览器打开。"
   elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$target" && say "已用默认浏览器打开。"
   else warn "找不到 open/xdg-open，请手动打开上面的 URL"; fi
