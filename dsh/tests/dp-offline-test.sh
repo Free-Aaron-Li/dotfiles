@@ -13,7 +13,7 @@ DOMAIN_LOG="$TMP/domain-attempt.log"; : > "$DOMAIN_LOG"
 FUNCS="$TMP/funcs.zsh"
 PASS=0; FAIL=0
 
-cleanup() { pkill -f 'dp-offline-orphan-marker' 2>/dev/null; kill $(cat "$TMP/listener.pid" 2>/dev/null) $(cat "$TMP/listener2.pid" 2>/dev/null) 2>/dev/null; rm -rf "$TMP"; }
+cleanup() { pkill -f 'dp-offline-orphan-marker' 2>/dev/null; kill $(cat "$TMP/listener.pid" 2>/dev/null) $(cat "$TMP/listener2.pid" 2>/dev/null) $(cat "$TMP/httpd.pid" 2>/dev/null) 2>/dev/null; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 # ---- 假 launchctl：域级目标（gui/<uid> 或 gui/<uid>/）一律拒绝并记账 ----
@@ -161,6 +161,22 @@ chk "端口空闲 ⇒ 报无进程" "当前没有进程" "$out"
 
 out=$(run_case 'com.user.__offline__' 3099 'dp-status' DP_ALLOW_IN_DSH=1 FAKE_JOB_LOADED=0)
 chk "作业未加载 ⇒ 报未托管" "未托管运行" "$out"
+
+echo "== C10 dp-start 幂等（2026-11-19：端口已有 HTTP 应答就不许重启宿主、不许换 token）=="
+: > "$LOG"; : > "$DOMAIN_LOG"
+python3 -c '
+import http.server, socketserver, sys
+class H(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+' 3094 & echo $! > "$TMP/httpd.pid"
+sleep 2
+out=$(run_case 'com.user.__offline__' 3094 'dp-start' DP_ALLOW_IN_DSH=1 FAKE_JOB_LOADED=1)
+chk "已在服务 ⇒ 明说跳过重启" "跳过重启" "$out"
+chk "报出持有者指纹" "持有者：pid=" "$out"
+chk_not "不得 kickstart 重启健康宿主" "kickstart" "$(cat "$LOG")"
+chk_not "不得 bootstrap" "bootstrap" "$(cat "$LOG")"
 
 echo
 echo "结果：$PASS 通过 / $FAIL 失败（垫片日志 ${LOG}）"

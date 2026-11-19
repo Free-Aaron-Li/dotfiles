@@ -63,12 +63,12 @@ ls -l ~/.local/bin | grep -F '/.files/'
 | `etc/` | `obsidian-mcp.block.yml`、`rea-mcp.block.yml`（MCP 开关片段） |
 | `launchd-retired/` | 已退役的 plist |
 
-### `dsh/bin/` 按域速查（60 个）
+### `dsh/bin/` 按域速查（61 个）
 
 | 域 | 脚本 |
 |---|---|
 | **网络** | `net-guard.sh`（分 10 项探测 + 分级自愈）、`net-heal.sh`（免重启恢复阶梯源码）、`net-heal-install.sh`（部署到 root）、`clash-watch.sh`、`laptop-link-watch.sh`、`sunshine-display-guard.sh`、`sunshine-sync-display.sh`、`easytier-autostart-install.sh`、`obsidian-mcp-proxy.mjs` |
-| **DSH 宿主** | `dsh-web.sh`、`dsh-web-handover.sh`、`dsh-web-login-url.sh`、`dsh-web-migrate.sh`、`dsh-web-restart.sh`、`dsh-core-upgrade.sh`、`dsh-upgrade.sh`、`dsh-v4-source-guard.sh`、`dsh-host-compat.py`、`dsh-incident-snapshot.sh`、`dsh-plugin-updater.sh`、`dsh-llm-failure-watch.py`、`dsh-permission-audit.sh`、`dsh-remote-fwd.py`、`gateway-accounts.sh` |
+| **DSH 宿主** | `dsh-web.sh`、`dsh-web-handover.sh`、`dsh-web-login-url.sh`、`dp-open.sh`、`dsh-web-migrate.sh`、`dsh-web-restart.sh`、`dsh-core-upgrade.sh`、`dsh-upgrade.sh`、`dsh-v4-source-guard.sh`、`dsh-host-compat.py`、`dsh-incident-snapshot.sh`、`dsh-plugin-updater.sh`、`dsh-llm-failure-watch.py`、`dsh-permission-audit.sh`、`dsh-remote-fwd.py`、`gateway-accounts.sh`、`argo-cli-guard.sh`（argo 工作台 CLI 守卫：`~/.local/lib/argo-cli` 副本 + `~/.local/bin/argo` 与 `<profile>/node_modules/bin/argo` 两处链接，每日巡检巡查） |
 | **hindsight** | `hindsight-route.sh`、`hindsight-daemon.sh`、`hindsight-cost-sync.mjs`、`hindsight-token-cap-guard.py`、`hindsight-pipeline-watch.sh`、`hindsight-quarantine-recover.sh`、`hindsight-cloud-notice.sh`、`hindsight-consolidation-arity-guard.py` |
 | **凭据** | `cred-keychain.sh`、`cred-keys-sync.sh`、`cred-keys-volume-sync.sh`、`keys-volume-fields.py` |
 | **索引/记忆** | `docidx.py`、`docidx_ocr.py`、`memsearch-maintenance.sh` |

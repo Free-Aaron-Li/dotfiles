@@ -50,6 +50,9 @@ SSH_TIMEOUT="${ECASW_SSH_TIMEOUT:-8}"
 FAIL_CONFIRM="${ECASW_FAIL_CONFIRM:-2}"
 DOWN_ALERT_SECS="${ECASW_DOWN_ALERT_SECS:-1200}"
 URGENT_CHECKS="${ECASW_URGENT_CHECKS:-db,fresh,conc,flow,collector,api,broker,rtu}"
+# 事件年龄门（2026-11-19）：ts 早于 now-该秒数的历史行只登记、不播报。
+#   服务器侧持续异常每小时重写一条；Mac 5 分钟一拍 ⇒ 正常读取 age ≤300s，留 1h 余量足够。
+MAX_AGE_SECS="${ECASW_MAX_AGE_SECS:-3600}"
 
 mkdir -p "$LOGDIR" "$(dirname "$STATE")" 2>/dev/null
 
@@ -116,6 +119,7 @@ run_one(){ # name label host path fixture schema
       --state "$STATE" --now "$NOW" --fetch-ok "$fok" \
       --fail-confirm "$FAIL_CONFIRM" --down-alert-secs "$DOWN_ALERT_SECS" \
       --urgent-checks "$URGENT_CHECKS" --down-note "$DNOTE" --down-class "$DCLASS" \
+      --max-age-secs "$MAX_AGE_SECS" \
       ${SUPPRESS:+$SUPPRESS} >> "$ACT" 2>>"$LOG"
   rm -f "$tmp"
 }

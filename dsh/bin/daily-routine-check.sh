@@ -184,6 +184,21 @@ if [[ -d "$KVOL" && -x "$VOLSYNC" ]]; then
     fi
 fi
 
+# 🔎 Argo CLI 守卫（2026-11-19 加：argo-dsh 2.16.0 工作台把 CLI 路径硬编码成
+#    join(HERE,'..','..','..','bin','argo') ⇒ npm 安装形态下落到
+#    <profile>/node_modules/bin/argo，该目录不存在，工作台搜索页报「检索出错…ENOENT」。
+#    先生 2026-11-19 裁定方案 A：CLI 副本 + 两处符号链接，本段负责每日巡查。）
+ARGO_GUARD="$HOME/.files/dsh/bin/argo-cli-guard.sh"
+if [[ -x "$ARGO_GUARD" ]]; then
+    _AG_OUT=$(bash "$ARGO_GUARD" --check 2>&1); _AG_RC=$?
+    if [[ "$_AG_RC" -eq 0 ]]; then
+        echo "- ✅ Argo CLI：${_AG_OUT}" >> "$ROUTINE"
+    else
+        echo "- ⚠️ Argo CLI 异常（工作台会报 spawn ENOENT）：$(printf '%s' "$_AG_OUT" | head -2 | tr '\n' ' ')" >> "$ROUTINE"
+        bash "$HOME/.files/dsh/bin/lib/notify.sh" warn "Argo CLI 守卫：链接失效" "argo-dsh 工作台会报「检索出错：spawn … ENOENT」" --component daily-routine --persona anna --cause "插件升级或清理删掉了 node_modules/bin/argo 链接" --advice "跑 bash ~/.files/dsh/bin/argo-cli-guard.sh --repair" >/dev/null 2>&1 || true
+    fi
+fi
+
 echo "" >> "$ROUTINE"
 echo "## 🤖 Hindsight 本地 AI 监测" >> "$ROUTINE"
 

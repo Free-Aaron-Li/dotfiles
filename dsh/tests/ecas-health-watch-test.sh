@@ -180,6 +180,24 @@ chk "status 可运行" "$?" "0"
 has_status(){ if grep -qF -- "$1" "$TMP/status.txt"; then ok "$2"; else no "$2"; fi; }
 has_status "已登记事件指纹" "status 打印指纹计数"
 
+echo "== M. 历史事件不复活 / 指纹窗口不旋转（2026-11-19 修复） =="
+S3="$TMP/state-age"; F3="$TMP/age.jsonl"; : > "$F3"
+NOW3=2000000000          # 2033-05-18 11:33 (+08:00)，远晚于 11-11 的老事件
+for i in $(seq 0 11); do
+  printf '{"ts":"2026-11-11T%02d:00:00+08:00","check":"fresh","status":"crit","event":"problem","detail":"老事件 %d"}\n' "$i" "$i" >> "$F3"
+done
+core_m(){ "$CORE" --source ubuntu --label ubuntu-super --schema watchdog --file "$F3" \
+  --state "$S3" --now "$1" --hash-cap "${2:-5000}" 2>/dev/null; }
+chk "首次只发 1 条上线 info（老事件全登记）" "$(core_m $NOW3 | wc -l | tr -d ' ')" "1"
+chk "第二拍老事件不复活" "$(core_m $NOW3 | wc -l | tr -d ' ')" "0"
+rm -f "$S3"
+chk "hash-cap=3 首拍仍只上线 1 条" "$(core_m $NOW3 3 | wc -l | tr -d ' ')" "1"
+chk "hash-cap=3 也不旋转（老事件 0 条）" "$(core_m $NOW3 3 | wc -l | tr -d ' ')" "0"
+printf '{"ts":"2033-05-18T11:00:00+08:00","check":"fresh","status":"crit","event":"problem","detail":"实时新事件"}\n' >> "$F3"
+OUT_M="$(core_m $NOW3 3)"
+chk "实时新事件仍播报（1 条）" "$(printf '%s\n' "$OUT_M" | grep -c '实时新事件')" "1"
+case "$OUT_M" in *critical*) ok "实时新事件仍是 critical";; *) no "实时新事件级别不对";; esac
+
 echo "== K. 语法与幂等 =="
 bash -n "$WATCH" && ok "watch 语法 OK" || no "watch 语法错"
 "$CORE" --help >/dev/null 2>&1 && ok "core --help OK" || no "core --help 失败"
