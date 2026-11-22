@@ -27,6 +27,22 @@ VOL="${CRED_VOL_DIR:-/Volumes/keys}"
 LIST="${CRED_VOL_LIST:-$HOME/.files/dsh/keys-volume-keychain.list}"
 MANIFEST="${CRED_VOL_MANIFEST:-$HOME/.files/dsh/keys-volume-keychain.json}"
 FIELDS_PY="${CRED_VOL_FIELDS_PY:-$HOME/.files/dsh/bin/keys-volume-fields.py}"
+
+# ---- 解释器固定（2026-11-22）--------------------------------------------------
+# launchd 作业的 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin ⇒ python3 落到 /usr/bin/python3(3.9)，
+# 没有 tomllib，退化 TOML 解析会把嵌套键输出成点号名（network_identity.network_secret），
+# 与钥匙串里存的扁平字段（network_secret）错位 ⇒ 每日巡检误报「5 项不一致」。
+# 固定为带 tomllib 的解释器；可用 CRED_VOL_PYTHON 覆盖。
+PY="${CRED_VOL_PYTHON:-}"
+if [ -z "$PY" ]; then
+  for _c in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+    if [ -x "$_c" ] && "$_c" -c 'import tomllib' >/dev/null 2>&1; then PY="$_c"; break; fi
+  done
+fi
+if [ -z "$PY" ]; then
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import tomllib' >/dev/null 2>&1; then PY="$(command -v python3)"; fi
+fi
+[ -n "$PY" ] || die "找不到带 tomllib 的 python3；可用 CRED_VOL_PYTHON=/path/to/python3 指定"
 SEC="/usr/bin/security"
 ACCT="$(id -un)"
 PREFIX="keys"
@@ -85,7 +101,7 @@ byte_size() { wc -c <"$1" | tr -d ' '; }
 file_mtime() { stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$1" 2>/dev/null; }
 
 mf_get() { # $1=相对路径 $2=字段
-python3 - "$MANIFEST" "$1" "$2" <<'PY'
+"$PY" - "$MANIFEST" "$1" "$2" <<'PY'
 import json, sys
 mp, rel, key = sys.argv[1], sys.argv[2], sys.argv[3]
 try: mf = json.load(open(mp, encoding="utf-8"))
@@ -95,7 +111,7 @@ print("" if v is None else v)
 PY
 }
 mf_put() { # $1=相对路径 $2=服务名 $3=编码 $4=分片数 $5=载荷字节 $6=文件字节 $7=mtime $8=分片大小
-python3 - "$MANIFEST" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" <<'PY'
+"$PY" - "$MANIFEST" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" <<'PY'
 import json, sys, datetime
 mp, rel, svc, enc, parts, pbytes, fbytes, mtime, chunk = sys.argv[1:10]
 try: mf = json.load(open(mp, encoding="utf-8"))
@@ -118,7 +134,7 @@ chmod 600 "$MANIFEST" 2>/dev/null
 }
 mf_put_fields() { # $1=相对路径 $2=解析器的 meta JSON（只含名字/编码/片数/字节，绝无值）
 # 注意：程序走 `python3 -`（脚本占用了 stdin），所以 meta 用 argv 传，不能从 stdin 读
-python3 - "$MANIFEST" "$1" "$2" <<'PY'
+"$PY" - "$MANIFEST" "$1" "$2" <<'PY'
 import json, sys
 mp, rel, raw = sys.argv[1], sys.argv[2], sys.argv[3]
 try: mf = json.load(open(mp, encoding="utf-8"))
@@ -133,7 +149,7 @@ PY
 chmod 600 "$MANIFEST" 2>/dev/null
 }
 mf_field_names() {
-python3 - "$MANIFEST" "$1" <<'PY'
+"$PY" - "$MANIFEST" "$1" <<'PY'
 import json, sys
 mp, rel = sys.argv[1], sys.argv[2]
 try: mf = json.load(open(mp, encoding="utf-8"))
@@ -143,7 +159,7 @@ for f in (mf.get("items", {}).get(rel) or {}).get("fields") or []:
 PY
 }
 mf_field_get() { # $1=rel $2=字段名 $3=属性
-python3 - "$MANIFEST" "$1" "$2" "$3" <<'PY'
+"$PY" - "$MANIFEST" "$1" "$2" "$3" <<'PY'
 import json, sys
 mp, rel, name, key = sys.argv[1:5]
 try: mf = json.load(open(mp, encoding="utf-8"))
@@ -227,7 +243,7 @@ put_fields() { # $1=相对路径 $2=policy $3=key覆盖 → 每个字段一条�
       meta) meta_json="$a" ;;
       info) printf '    · %s\n' "$a" ;;
     esac
-  done < <("$FIELDS_PY" "$VOL/$rel" "$rel" "$policy" "$kov" "$CHUNK" 2>/dev/null)
+  done < <("$PY" "$FIELDS_PY" "$VOL/$rel" "$rel" "$policy" "$kov" "$CHUNK" 2>/dev/null)
   [ -n "$meta_json" ] && mf_put_fields "$rel" "$meta_json"
   PF_N="$n"
   return 0
@@ -235,7 +251,7 @@ put_fields() { # $1=相对路径 $2=policy $3=key覆盖 → 每个字段一条�
 
 expected_field_names() { # $1=rel $2=policy $3=key
   if [ -f "$VOL/$1" ]; then
-    "$FIELDS_PY" "$VOL/$1" "$1" "$2" "${3:-}" "$CHUNK" 2>/dev/null | awk -F'\t' '$1=="store"{print $2}' | sort -u
+    "$PY" "$FIELDS_PY" "$VOL/$1" "$1" "$2" "${3:-}" "$CHUNK" 2>/dev/null | awk -F'\t' '$1=="store"{print $2}' | sort -u
   else
     mf_field_names "$1" | sort -u
   fi
@@ -268,7 +284,7 @@ check_fields() { # $1=rel $2=policy $3=key
       svc="$(svc_of "$rel")#$a"
       if ! has_item "$svc"; then printf '✗缺钥匙串字段 %s#%s\n' "$rel" "$a"; CHK_BAD=$((CHK_BAD + 1))
       elif [ "$(get_val "$svc")" != "$pl" ]; then printf '≠字段内容不同 %s#%s\n' "$rel" "$a"; CHK_BAD=$((CHK_BAD + 1)); fi
-    done < <("$FIELDS_PY" "$f" "$rel" "$policy" "$kov" "$CHUNK" 2>/dev/null)
+    done < <("$PY" "$FIELDS_PY" "$f" "$rel" "$policy" "$kov" "$CHUNK" 2>/dev/null)
   else
     while IFS= read -r nm; do
       [ -n "$nm" ] || continue
