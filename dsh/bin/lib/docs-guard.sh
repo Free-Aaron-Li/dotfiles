@@ -125,6 +125,11 @@ SKIP_ROOTS=(
   "$HOME_DIR/env/dsh/backups"                                       # 备份副本（含 README 快照）
   "$HOME_DIR/source/class"                                          # 第三方/课程代码仓
   "$HOME_DIR/.files/dsh/patches"                                    # AGENTS §4 要求 README/ROLLBACK 留在此处
+  "$HOME_DIR/env/kb/corpus"                                         # 知识库语料镜像（graphify 生成，实体在 ~/env/docs）
+  "$HOME_DIR/env/harness/tmp"                                       # 测试/探测临时工作区
+  "$HOME_DIR/env/harness/graphify-out"                              # graphify 生成产物（本仓 .gitignore）
+  "$HOME_DIR/env/harness/net-diag"                                  # 网络诊断原始记录（生成型证据）
+  "$HOME_DIR/.files/patches"                                        # 旧版补丁留档根（与 dsh/patches 同性质）
 )
 
 # find 层整棵剪掉的根（大且不纳管）；--root 深入其内部时不剪
