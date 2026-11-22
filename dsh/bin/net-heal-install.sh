@@ -17,7 +17,7 @@ SUDOERS=/etc/sudoers.d/net-heal
 U="$(id -un)"
 
 [ -f "$SRC" ] || { echo "缺少源码 $SRC"; exit 2; }
-[ "$U" = "lijc" ] || { echo "本机用户不是 lijc（当前 $U），请先改脚本里的用户名"; exit 2; }
+[ "$U" = "lijc" ] || { echo "本机用户不是 lijc（当前 ${U}），请先改脚本里的用户名"; exit 2; }
 
 if [ "${1:-}" = "--check" ]; then
   echo "-- 部署副本 --"
@@ -56,7 +56,7 @@ echo "== 已部署 =="
 EOF
 chmod 700 "$T"
 
-echo "即将部署到 $DST 并写入 $SUDOERS（会弹一次管理员密码）…"
+echo "即将部署到 $DST 并写入 ${SUDOERS}（会弹一次管理员密码）…"
 osascript -e "do shell script \"/bin/bash $T\" with administrator privileges"
 echo
 bash "$0" --check

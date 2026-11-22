@@ -45,7 +45,7 @@ call() {
   local extra=() code
   [ -n "$BODY" ] && extra=(--data-binary "@$BODY")
   code="$(curl --config "$CFG" -X "$method" ${extra[@]+"${extra[@]}"} -o "$TMP/resp" -w '%{http_code}' "$@" "$BASE$path")" \
-    || die "请求失败 $BASE$path（Obsidian 是否在运行、插件是否启用？）"
+    || die "请求失败 $BASE${path}（Obsidian 是否在运行、插件是否启用？）"
   if [ "$code" -ge 400 ]; then
     printf 'HTTP %s %s\n' "$code" "$path" >&2
     cat "$TMP/resp" >&2; printf '\n' >&2

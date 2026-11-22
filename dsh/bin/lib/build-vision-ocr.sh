@@ -8,5 +8,5 @@ SRC="$DIR/vision-ocr.swift"
 OUT="$DIR/vision-ocr"
 [[ -f "$SRC" ]] || { echo "缺少源码 $SRC" >&2; exit 1; }
 swiftc -O "$SRC" -o "$OUT"
-echo "已编译：$OUT（$(stat -f%z "$OUT") 字节）"
+echo "已编译：${OUT}（$(stat -f%z "$OUT") 字节）"
 "$OUT" --help | head -2

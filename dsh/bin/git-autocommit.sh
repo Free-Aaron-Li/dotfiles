@@ -93,11 +93,11 @@ for repo in "${REPOS[@]}"; do
   fi
 done
 
-summary="仓库 ${#REPOS[@]} 个：提交 $commits、跳过 $skips、失败 $failed"
+summary="仓库 ${#REPOS[@]} 个：提交 ${commits}、跳过 ${skips}、失败 $failed"
 say "$summary"
 if [[ $APPLY -eq 1 ]]; then
   if (( failed > 0 )); then
-    "$NOTIFY" alert "自动 git 提交有失败" "$summary，详见 ~/.dsh/logs/git-autocommit.log" --component git-autocommit --persona kagemusha >/dev/null 2>&1 || true
+    "$NOTIFY" alert "自动 git 提交有失败" "${summary}，详见 ~/.dsh/logs/git-autocommit.log" --component git-autocommit --persona kagemusha >/dev/null 2>&1 || true
     exit 1
   elif (( commits > 0 )); then
     "$NOTIFY" info "自动 git 提交完成" "$summary" --component git-autocommit --persona anna >/dev/null 2>&1 || true

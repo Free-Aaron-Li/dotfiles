@@ -350,7 +350,7 @@ if [ -f "$NOTIFY_ARGV" ]; then
   esac
   PTS_N=$(printf '%s\n' "$ARGS" | grep -o -- "$TREE" | wc -l | tr -d ' ')
   if [ "$PTS_N" -ge 1 ] && [ "$PTS_N" -le 3 ]; then
-    pass "C7 --points 最多列 3 条路径（实际 $PTS_N）"
+    pass "C7 --points 最多列 3 条路径（实际 ${PTS_N}）"
   else
     fail 'C7 --points 最多列 3 条路径' "实际 $PTS_N 条：[$ARGS]"
   fi

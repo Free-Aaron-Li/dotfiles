@@ -68,7 +68,7 @@ acquire_lock() {
   if [ -d "$LOCK" ]; then
     local lp; lp=$(cat "$LOCK/pid" 2>/dev/null || true)
     if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then
-      log "上一拍仍在运行（pid $lp），跳过"
+      log "上一拍仍在运行（pid ${lp}），跳过"
       exit 0
     fi
     log "清理残留锁（pid ${lp:-none} 已不存在）"
@@ -475,6 +475,6 @@ evaluate
 if healthy; then log "复核已恢复，撤销判定"; rm -f "$BAD"; exit 0; fi
 classify
 if [ "$CLASS" = lan ]; then log "复核后判为局域网断（$(status_line)）→ 只告警不动手"; rm -f "$BAD"; exit 0; fi
-log "复核仍不健康 → 取证并自愈（$CLASS）"
+log "复核仍不健康 → 取证并自愈（${CLASS}）"
 capture >/dev/null 2>&1
 maybe_heal "$CLASS"; rm -f "$BAD"; exit $?
