@@ -14,6 +14,8 @@
 #     每级复检，日志写「root 阶梯第 N 级恢复」——下次复发看这一行即可定位病灶层。
 #     免重启恢复阶梯的源码在 ~/.files/dsh/bin/net-heal.sh，部署用 net-heal-install.sh。
 #
+# v4.1（2026-11-27）wait_recover 改「连续 2 次四判据全绿」才算恢复，修掉上游抖动导致的假恢复。
+#
 # v1（2026-11-12）的三个致命缺陷，本版修掉：
 #  ① 锁 bug：v1 用 `trap 'rmdir "$LOCK"'` 清理锁，但锁目录里有 pid 文件 ⇒ rmdir 必失败
 #     ⇒ 第一次真正跑完后锁永久残留 ⇒ 之后每一拍都在 `mkdir 失败 → exit 0` 静默退出。
@@ -256,11 +258,18 @@ capture() {
 }
 
 # ---------- 自愈 ----------
-wait_recover() {  # wait_recover <secs> — 复检必须包含 App 视角，否则「curl 通」会骗过自愈
-  local i
+wait_recover() {  # wait_recover <secs> [need] — 复检必须包含 App 视角，否则「curl 通」会骗过自愈
+  # v4.1（2026-11-27）：单次采样会被上游节点抖动骗过——曾出现「记 tun 自愈成功后立刻回落 proxy=0」
+  # 连吃 3 次（21:24/21:29/21:33），每次重建 TUN 都把浏览器连接池打烂。改为连续 need 次（默认 2）
+  # 四判据全绿才算恢复；任一次失败即计数清零。不动阶梯顺序、不改防抖 240s。
+  local i ok=0 need="${2:-2}"
   for i in $(seq 1 "${1:-20}"); do
     sleep 1
-    probe_port && probe_direct && probe_app && probe_tunroute && return 0
+    if probe_port && probe_direct && probe_app && probe_tunroute; then
+      ok=$((ok+1)); [ "$ok" -ge "$need" ] && return 0
+    else
+      ok=0
+    fi
   done
   return 1
 }
