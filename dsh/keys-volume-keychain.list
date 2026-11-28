@@ -33,6 +33,7 @@ dsh/shell-secrets.env
 dsh/zshrc-pre-keys-migration.bak | policy=blob
 easytier/easytier.toml
 ecas/mqtt.toml
+ecas/postgres-dev.toml
 ecas/postgres.toml
 ecas/ubuntu-test.toml
 ecas/web.toml
